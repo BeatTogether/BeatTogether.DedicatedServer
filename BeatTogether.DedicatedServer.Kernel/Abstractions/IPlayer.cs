@@ -15,6 +15,8 @@ namespace BeatTogether.DedicatedServer.Kernel.Abstractions
         byte RemoteConnectionId { get; }
         //string UserId { get; }
         string UserName { get; }
+        string CompatibilityVersion { get; set; }
+        MultiplayerActiveHand ActiveHand { get; set; }
         //string PlayerSessionId { get; }
 
         byte[]? Random { get; set; }
@@ -28,7 +30,9 @@ namespace BeatTogether.DedicatedServer.Kernel.Abstractions
         RollingAverage Latency { get; }
         long SyncTime { get; }
         int SortIndex { get; set; }
-        MultiplayerAvatarsData Avatar { get; set; }
+
+		// TODO: Change to BeatSaberPlayerIdentityPacketData aka TGameSpecificData
+		MultiplayerAvatarsData Avatar { get; set; }
         bool IsReady { get; set; }
 
         BeatmapIdentifier? BeatmapIdentifier { get; set; }
@@ -58,7 +62,10 @@ namespace BeatTogether.DedicatedServer.Kernel.Abstractions
         public AccessLevel GetAccessLevel();
         public void SetAccessLevel(AccessLevel newAccessLevel);
         EntitlementStatus GetEntitlement(string levelId);
+        EntitlementStatus GetEntitlement(BeatmapIdentifier chart);
+        bool SelectEntitlementChart(BeatmapIdentifier chart);
         void SetEntitlement(string levelId, EntitlementStatus entitlement);
+        void InvalidateEntitlements();
         bool UpdateEntitlement { get; set; }
 
         public string MapHash { get; set; }

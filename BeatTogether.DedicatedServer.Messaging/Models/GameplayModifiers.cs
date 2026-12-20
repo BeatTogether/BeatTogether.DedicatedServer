@@ -45,7 +45,11 @@ namespace BeatTogether.DedicatedServer.Messaging.Models
 			SmallCubes = (@int & 67108864) != 0;
 		}
 
-		public void WriteTo(ref SpanBuffer writer)
+		public void WriteTo(ref SpanBuffer writer) => writer.WriteInt32(ToFlags());
+
+		public GameplayModifiers Copy() => (GameplayModifiers)MemberwiseClone();
+
+		public int ToFlags()
 		{
 			int num = 0;
 			num |= (int)(Energy & (EnergyType)15);
@@ -65,7 +69,7 @@ namespace BeatTogether.DedicatedServer.Messaging.Models
 			num |= (ProMode ? 16777216 : 0);
 			num |= (ZenMode ? 33554432 : 0);
 			num |= (SmallCubes ? 67108864 : 0);
-			writer.WriteInt32(num);
+			return num;
 		}
 
 		public enum EnabledObstacleType

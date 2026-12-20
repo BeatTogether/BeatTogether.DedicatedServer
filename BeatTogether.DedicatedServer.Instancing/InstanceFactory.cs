@@ -47,6 +47,11 @@ namespace BeatTogether.DedicatedServer.Instancing
 
             var instanceConfig = scope.ServiceProvider.GetRequiredService<InstanceConfiguration>();
             instanceConfig.Port = (int)Port!;
+            // A local test lobby should only accept connections from this machine.
+            // Public endpoints may be behind NAT and need the wildcard bind.
+            var host = IPAddress.Parse(_config.HostEndpoint);
+            if (IPAddress.IsLoopback(host))
+                instanceConfig.BindAddress = host;
             instanceConfig.Secret = serverInstance.Secret;
             instanceConfig.Code = serverInstance.Code;
             instanceConfig.ServerId = serverInstance.InstanceId;
@@ -57,6 +62,7 @@ namespace BeatTogether.DedicatedServer.Instancing
             instanceConfig.GameplayModifiersMask = serverInstance.GameplayModifiersMask;
             instanceConfig.BeatmapDifficultyMask = serverInstance.BeatmapDifficultyMask;
             instanceConfig.SongPacksMask = serverInstance.SongPackMasks;
+            instanceConfig.SupportedVersionRange = serverInstance.SupportedVersionRange;
             instanceConfig.DestroyInstanceTimeout = serverInstance.ServerStartJoinTimeout;
             instanceConfig.ServerName = serverInstance.ServerName;
             instanceConfig.CountdownConfig.BeatMapStartCountdownTime = Math.Max(serverInstance.BeatmapStartTime, 0L);
@@ -74,8 +80,9 @@ namespace BeatTogether.DedicatedServer.Instancing
             var instance = scope.ServiceProvider.GetRequiredService<IDedicatedInstance>();
             if (!_instanceRegistry.AddInstance(instance))
             {
+                _portAllocator.ReleasePort(instanceConfig.Port);
+                scope.Dispose();
                 return null;
-
             }
             instance.StopEvent += HandleStopEvent;
 

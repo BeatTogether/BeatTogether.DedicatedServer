@@ -1,4 +1,5 @@
-﻿using BeatTogether.DedicatedServer.Ignorance.IgnoranceCore;
+﻿using BeatTogether.Core.Enums;
+using BeatTogether.DedicatedServer.Ignorance.IgnoranceCore;
 using BeatTogether.DedicatedServer.Kernel.Abstractions;
 using BeatTogether.DedicatedServer.Kernel.Managers.Abstractions;
 using BeatTogether.DedicatedServer.Messaging.Packets.MultiplayerSession.MenuRpc;
@@ -33,15 +34,20 @@ namespace BeatTogether.DedicatedServer.Kernel.PacketHandlers.MultiplayerSession.
 
             if (sender.CanRecommendBeatmaps)
 			{
-                if(sender.BeatmapIdentifier != null && sender.BeatmapIdentifier.LevelId != packet.BeatmapIdentifier.LevelId)
+                if (sender.BeatmapIdentifier is { } previous
+                    && (previous.LevelId != packet.BeatmapIdentifier.LevelId
+                        || previous.Characteristic != packet.BeatmapIdentifier.Characteristic))
                 {
-                    sender.BeatmapDifficultiesRequirements.Clear();
+                    sender.BeatmapDifficultiesRequirements = new();
                     sender.MapHash = string.Empty;
                 }
 				sender.BeatmapIdentifier = packet.BeatmapIdentifier;
                 sender.UpdateEntitlement = true;
-                //Our custom mpbeatmap packet stuff gets sent anyway
-                //TODO apply this logic to all entitlement checks, and check it works well. Might need to send everyones entitlements to a player when they select a map
+                // The manager's custom pick will be checked after SetSelectedBeatmap.
+                // Asking now could return an answer for the previous difficulty.
+                if (sender.IsServerOwner && packet.BeatmapIdentifier.LevelId.StartsWith("custom_level_", System.StringComparison.Ordinal)
+                    && sender.Instance._configuration.GameplayServerConfiguration.SongSelectionMode == SongSelectionMode.ManagerPicks)
+                    return;
                 _packetDispatcher.SendToPlayers(_playerRegistry.Players.Where(p => p.GetEntitlement(sender.BeatmapIdentifier.LevelId) == Messaging.Enums.EntitlementStatus.Unknown).ToArray(), new GetIsEntitledToLevelPacket
                 {
                     LevelId = packet.BeatmapIdentifier.LevelId

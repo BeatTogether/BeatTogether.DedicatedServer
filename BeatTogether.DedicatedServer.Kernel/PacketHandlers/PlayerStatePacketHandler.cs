@@ -26,8 +26,12 @@ namespace BeatTogether.DedicatedServer.Kernel.PacketHandlers
                 $"was_active_at_level_start={packet.PlayerState.Contains("was_active_at_level_start")}, finished_level={packet.PlayerState.Contains("finished_level")})."
             );
 
+            static bool Participates(IPlayer player) =>
+                player.WantsToPlayNextLevel && !player.IsSpectating && !player.IsBackgrounded;
+
+            bool wasParticipating = Participates(sender);
             sender.State = packet.PlayerState;
-            if ( packet.PlayerState.Contains("wants_to_play_next_level") != sender.State.Contains("wants_to_play_next_level") || packet.PlayerState.Contains("backgrounded") != sender.State.Contains("backgrounded"))
+            if (wasParticipating != Participates(sender))
                 _lobbyManager.UpdateSpectatingPlayers = true;
         }
     }

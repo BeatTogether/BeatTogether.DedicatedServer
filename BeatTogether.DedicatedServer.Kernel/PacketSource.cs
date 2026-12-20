@@ -122,12 +122,8 @@ namespace BeatTogether.DedicatedServer.Kernel
                 }
                 else if (packet is NodePoseSyncStatePacket)
                 {
-                    if ((DateTime.UtcNow.Ticks - sender.TicksAtLastSyncState) / TimeSpan.TicksPerMillisecond < _playerRegistry.GetMillisBetweenPoseSyncStateDeltaPackets())
-                    {
-                        //_logger.Verbose($"Skipping sync state packet from {sender.ConnectionId} (Secret='{sender.Instance._configuration.Secret}').");
+                    if (!TryAcceptPoseSnapshot(sender, method, DateTime.UtcNow.Ticks, _playerRegistry.GetMillisBetweenPoseSyncStateDeltaPackets()))
                         return;
-                    }
-                    sender.TicksAtLastSyncState = DateTime.UtcNow.Ticks;
                 }
                 else if (packet is NodePoseSyncStateDeltaPacket)
                 {
@@ -180,6 +176,19 @@ namespace BeatTogether.DedicatedServer.Kernel
                 RoutePacket(sender, routingHeader, ref reader, method);
         }
         
+        internal static bool TryAcceptPoseSnapshot(IPlayer sender, IgnoranceChannelTypes method, long nowTicks, long intervalMs)
+        {
+            // Reliable bases can arrive in pairs after a stall. Losing one also invalidates
+            // the following deltas. Allow one early base, charging it the full interval.
+            long last = sender.TicksAtLastSyncState;
+            long next = last + intervalMs * TimeSpan.TicksPerMillisecond;
+            if (nowTicks < last || (method != IgnoranceChannelTypes.Reliable && nowTicks < next))
+                return false;
+
+            sender.TicksAtLastSyncState = Math.Max(nowTicks, next);
+            return true;
+        }
+
         #region Private Methods
 
         private void RoutePacket(IPlayer sender,

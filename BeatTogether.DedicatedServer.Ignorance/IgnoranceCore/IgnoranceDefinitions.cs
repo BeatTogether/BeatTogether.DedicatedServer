@@ -43,8 +43,16 @@ namespace BeatTogether.DedicatedServer.Ignorance.IgnoranceCore
         public Packet Payload;
     }
 
+    // Immutable sample from the ENet worker. A null return code means the peer
+    // left before the worker could hand this frame to ENet.
+    public readonly record struct SendSample(long Frame, uint NativePeerId, byte Channel,
+        ushort? Port, int? ReturnCode, uint? RoundTripMs, float? Throttle, ulong? PacketsLost, bool PoseProtected = false,
+        string? QueueFailure = null);
+
     public struct IgnoranceOutgoingPacket
     {
+        public long TraceFrame;
+        internal PoseStamp Pose;
         public byte Channel;
         public uint NativePeerId;
         public Packet Payload;

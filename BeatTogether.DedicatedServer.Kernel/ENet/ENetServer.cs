@@ -29,12 +29,13 @@ namespace BeatTogether.DedicatedServer.Kernel.ENet
         
         private byte[]? _receiveBuffer;
 
-        public IPEndPoint EndPoint => new(IPAddress.Any, Port);
+        public IPEndPoint EndPoint { get; }
         public bool IsAlive => _ignorance.IsAlive;
 
-        public ENetServer(int port)
+        public ENetServer(int port, IPAddress? bindAddress = null)
         {
             Port = port;
+            EndPoint = new IPEndPoint(bindAddress ?? IPAddress.Any, port);
 
             _ignorance = new IgnoranceServer();
             _logger = Log.ForContext<ENetServer>();
@@ -58,8 +59,8 @@ namespace BeatTogether.DedicatedServer.Kernel.ENet
             _logger.Information("Starting companion ENet socket (Endpoint={Endpoint})", EndPoint);
 
             _ignorance.BindPort = Port;
-            _ignorance.BindAddress = IPAddress.Any.ToString();
-            _ignorance.BindAllInterfaces = true;
+            _ignorance.BindAddress = EndPoint.Address.ToString();
+            _ignorance.BindAllInterfaces = EndPoint.Address.Equals(IPAddress.Any);
             _ignorance.Start();
             
             _workerThread.Start();
@@ -270,8 +271,9 @@ namespace BeatTogether.DedicatedServer.Kernel.ENet
             var eNetPacket = default(Packet);
             eNetPacket.Create(message.ToArray(), (PacketFlags)deliveryMethod);
 
-            _ignorance.Outgoing.Enqueue(new IgnoranceOutgoingPacket()
+            _ignorance.QueueOutgoing(new IgnoranceOutgoingPacket()
             {
+                Pose = PoseFrame.Identify(message, deliveryMethod),
                 Channel = (byte)(deliveryMethod == IgnoranceChannelTypes.Reliable ? 0 : 1), // 1 = Unreliable, 0 = reliable
                 NativePeerId = connection.NativePeerId,
                 Payload = eNetPacket

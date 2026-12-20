@@ -31,7 +31,8 @@ namespace BeatTogether.DedicatedServer.Kernel.Managers
         public bool NoPlayersReady => !AnyPlayersReady;//no players want to play right now
         public bool AllPlayersNotWantToPlayNextLevel => _playerRegistry.Players.All(p => !p.WantsToPlayNextLevel);//if all are going to be spectating
         public bool AllPlayersAreInLobby => _playerRegistry.Players.All(p => p.InMenu);
-        public bool CanEveryonePlayBeatmap => SelectedBeatmap != null && !_playerRegistry.Players.Any(p => (p.GetEntitlement(SelectedBeatmap.LevelId) is EntitlementStatus.NotOwned) && !p.IsSpectating && !p.IsBackgrounded && p.WantsToPlayNextLevel);
+        public bool CanEveryonePlayBeatmap => SelectedBeatmap != null
+            && !_playerRegistry.Players.Any(p => MissingEntitlement(p, SelectedBeatmap));
         public bool UpdateSpectatingPlayers { get; set; } = false;
         public bool ForceStartSelectedBeatmap { get; set; } = false; //For future server-side things
 
@@ -48,6 +49,7 @@ namespace BeatTogether.DedicatedServer.Kernel.Managers
         private const int LoopTime = 100;
         public GameplayModifiers EmptyModifiers { get; } = new();
 
+        private readonly Random _random;
         private readonly InstanceConfiguration _configuration;
         private readonly IDedicatedInstance _instance;
         private readonly IPlayerRegistry _playerRegistry;
@@ -61,21 +63,39 @@ namespace BeatTogether.DedicatedServer.Kernel.Managers
             IPlayerRegistry playerRegistry,
             IPacketDispatcher packetDispatcher,
             IGameplayManager gameplayManager
-            )
+            ) : this(configuration, instance, playerRegistry, packetDispatcher, gameplayManager, Random.Shared)
         {
+            _instance.StopEvent += Stop;
+            Task.Run(() => UpdateLoop(_stopCts.Token));
+        }
+
+        // Tests advance the same lobby one tick at a time with a deterministic draw.
+        internal LobbyManager(InstanceConfiguration configuration, IDedicatedInstance instance,
+            IPlayerRegistry playerRegistry, IPacketDispatcher packetDispatcher,
+            IGameplayManager gameplayManager, Random random)
+        {
+            _random = random;
             _configuration = configuration;
             _instance = instance;
             _playerRegistry = playerRegistry;
             _packetDispatcher = packetDispatcher;
             _gameplayManager = gameplayManager;
-
-            _instance.StopEvent += Stop;
-            Task.Run(() => UpdateLoop(_stopCts.Token));
+            _instance.PlayerDisconnectedEvent += HandlePlayerDisconnected;
         }
 
         public void Dispose()
         {
+            _instance.PlayerDisconnectedEvent -= HandlePlayerDisconnected;
             _instance.StopEvent -= Stop;
+        }
+
+        private void HandlePlayerDisconnected(IPlayer departed)
+        {
+            // The registry has already removed this player. Refresh affected
+            // recommendations once on the next lobby tick, using the new roster.
+            foreach (var player in _playerRegistry.Players)
+                if (player.BeatmapIdentifier is { } map && MissingEntitlement(departed, map))
+                    player.UpdateEntitlement = true;
         }
 
         private void Stop(IDedicatedInstance inst)
@@ -151,14 +171,26 @@ namespace BeatTogether.DedicatedServer.Kernel.Managers
             if (_instance.State != MultiplayerGameState.Lobby)
                 return;
 
-            if (!_playerRegistry.TryGetPlayer(_configuration.ServerOwnerId, out var serverOwner) && _configuration.GameplayServerConfiguration.SongSelectionMode == SongSelectionMode.ManagerPicks)
+            var mode = _configuration.GameplayServerConfiguration.SongSelectionMode;
+            if (!_playerRegistry.TryGetPlayer(_configuration.ServerOwnerId, out var serverOwner) && mode == SongSelectionMode.ManagerPicks)
                 return;
             
-            UpdateBeatmap(GetSelectedBeatmap(), GetSelectedModifiers());
+            var (beatmap, modifiers) = mode == SongSelectionMode.RandomPlayerPicks
+                ? SelectRandomPlayer()
+                : (GetSelectedBeatmap(), GetSelectedModifiers());
+            // Both phases have already sent StartLevel. A changed vote or manager
+            // pick needs fresh readiness. A cleared manager pick is cancelled by
+            // CountingDown after UpdateBeatmap broadcasts ClearSelectedBeatmap.
+            if ((mode == SongSelectionMode.Vote || (mode == SongSelectionMode.ManagerPicks && beatmap != null))
+                && (CountDownState is CountdownState.StartBeatmapCountdown or CountdownState.WaitingForEntitlement)
+                && (beatmap == null || SelectedBeatmap == null || new Chart(beatmap) != new Chart(SelectedBeatmap)
+                    || modifiers.ToFlags() != SelectedModifiers.ToFlags()))
+                CancelCountdown(keepNewVote: mode == SongSelectionMode.Vote);
+            UpdateBeatmap(beatmap, modifiers);
 
             UpdatePlayersMissingEntitlementsMessages();
 
-            if (_configuration.GameplayServerConfiguration.SongSelectionMode == SongSelectionMode.ManagerPicks)
+            if (mode == SongSelectionMode.ManagerPicks)
             {
                 if (_lastBeatmap != SelectedBeatmap || _LastCanEveryonePlayBeatmap != CanEveryonePlayBeatmap || _lastSpectatorState != AllPlayersNotWantToPlayNextLevel)
                 {
@@ -169,7 +201,7 @@ namespace BeatTogether.DedicatedServer.Kernel.Managers
                 }
             }
 
-            switch (_configuration.GameplayServerConfiguration.SongSelectionMode) //server modes
+            switch (mode) //server modes
             {
                 case SongSelectionMode.ManagerPicks:
                     CountingDown(serverOwner!.IsReady, !serverOwner.IsReady || AllPlayersNotWantToPlayNextLevel || !CanEveryonePlayBeatmap);
@@ -267,10 +299,25 @@ namespace BeatTogether.DedicatedServer.Kernel.Managers
             {
                 SelectedBeatmap = beatmap;
                 if (SelectedBeatmap != null)
+                {
+                    var players = _playerRegistry.Players;
+                    var check = players.Where(p => p.SelectEntitlementChart(SelectedBeatmap)).ToArray();
                     _packetDispatcher.SendToNearbyPlayers(new SetSelectedBeatmap()
                     {
                         Beatmap = SelectedBeatmap
-                    }, IgnoranceChannelTypes.Reliable); //TODO send custom mp packet details
+                    }, IgnoranceChannelTypes.Reliable);
+                    // The level-only RPC needs the authoritative chart first.
+                    if (check.Length > 0)
+                    {
+                        foreach (var player in players)
+                            if (player.BeatmapIdentifier?.LevelId == SelectedBeatmap.LevelId)
+                                player.UpdateEntitlement = true;
+                        _packetDispatcher.SendToPlayers(check, new GetIsEntitledToLevelPacket
+                        {
+                            LevelId = SelectedBeatmap.LevelId
+                        }, IgnoranceChannelTypes.Reliable);
+                    }
+                }
                 else
                     _packetDispatcher.SendToNearbyPlayers(new ClearSelectedBeatmap(), IgnoranceChannelTypes.Reliable);
             }
@@ -299,7 +346,7 @@ namespace BeatTogether.DedicatedServer.Kernel.Managers
                         _packetDispatcher.SendToPlayer(player, new SetPlayersMissingEntitlementsToLevelPacket
                         {
                             PlayersWithoutEntitlements = _playerRegistry.Players
-                                .Where(p => (p.GetEntitlement(player.BeatmapIdentifier.LevelId) is EntitlementStatus.NotOwned) && !p.IsSpectating && p.WantsToPlayNextLevel && !p.IsBackgrounded)
+                                .Where(p => MissingEntitlement(p, player.BeatmapIdentifier))
                                 .Select(p => p.HashedUserId).ToArray()
                         }, IgnoranceChannelTypes.Reliable);
                         //_logger.Debug("Sent missing entitlement packet");
@@ -319,35 +366,37 @@ namespace BeatTogether.DedicatedServer.Kernel.Managers
         //TODO do something better than iterating, probs gonna be storing this server side anyway at some point soon
         public Dictionary<uint, string[]>? GetSelectedBeatmapDifficultiesRequirements()
         {
-            if (!SelectedBeatmap!.LevelId.StartsWith("custom_level_"))
-            {
-				return null;
-			}
+            var selected = SelectedBeatmap;
+            if (selected == null || !selected.LevelId.StartsWith("custom_level_"))
+                return null;
 
-            var selectedLevelHash = SelectedBeatmap!.LevelId.Substring(13);
-
+            var selectedLevelHash = selected.LevelId.Substring(13);
+            // An MpBeatmapPacket describes one characteristic, not every chart on the song.
             foreach (var player in _playerRegistry.Players)
             {
-                _logger.Verbose($"GetDiffRequirements checking: SelectedHash {selectedLevelHash} Player MapHash {player.MapHash}");
-                if(selectedLevelHash == player.MapHash)
-                {
+                var map = player.BeatmapIdentifier;
+                if (player.MapHash == selectedLevelHash && map?.LevelId == selected.LevelId
+                    && map.Characteristic == selected.Characteristic
+                    && player.BeatmapDifficultiesRequirements.ContainsKey((uint)selected.Difficulty))
                     return player.BeatmapDifficultiesRequirements;
-                }
             }
-            _logger.Error($"Failed to find matching requirements searched SelectedHash {selectedLevelHash}");
             return null;
         }
 
 
         // Sets countdown and beatmap how the client would expect it to
         // If you want to cancel the countdown use CancelCountdown(), Not SetCountdown as CancelCountdown() ALSO informs the clients it has been canceled, whereas SetCountdown will not
-        private void SetCountdown(CountdownState countdownState, long countdown = 0)
+        private void SetCountdown(CountdownState countdownState, long countdown = 0, bool keepNewVote = false)
         {
             CountDownState = countdownState;
             switch (CountDownState)
             {
                 case CountdownState.NotCountingDown:
                     CountdownEndTime = 0;
+                    _playerDraw.Reset();
+                    // A changed ballot has already drawn the replacement before
+                    // cancelling its stale StartLevel. Do not reroll it next tick.
+                    if (!keepNewVote) _modifierDraw.Reset();
                     SelectedBeatmap = null;
                     SelectedModifiers = new();
                     break;
@@ -373,6 +422,17 @@ namespace BeatTogether.DedicatedServer.Kernel.Managers
             _logger.Debug($"CountdownEndTime final set to '{CountdownEndTime}' CountdownState '{CountDownState}' countdown is '{countdown}' RunTime is '{_instance.RunTime}'");
         }
 
+        internal static BeatmapDifficulty ResolveDifficulty(BeatmapIdentifier selected,
+            BeatmapIdentifier? choice, Dictionary<uint, string[]>? requirements)
+        {
+            // Base game and older clients can choose the same characteristic without metadata.
+            // Carry a preference across songs or characteristics only if that difficulty exists.
+            if (choice != null && ((choice.LevelId == selected.LevelId && choice.Characteristic == selected.Characteristic)
+                || requirements?.ContainsKey((uint)choice.Difficulty) == true))
+                return choice.Difficulty;
+            return selected.Difficulty;
+        }
+
         //Checks the lobby settings and sends the player the correct beatmap
         private void StartBeatmapPacket()
         {
@@ -388,28 +448,34 @@ namespace BeatTogether.DedicatedServer.Kernel.Managers
                 return;
             }
             var diff = GetSelectedBeatmapDifficultiesRequirements();
-            BeatmapIdentifier bm = SelectedBeatmap!;
+            var selected = SelectedBeatmap!;
             foreach (var player in _playerRegistry.Players)
             {
-                // Check that PPD is enabled and that the difficulty the player has selected
-                // exists on the level or if the player has the same map selected
-                if (_configuration.AllowPerPlayerDifficulties && player.BeatmapIdentifier != null && (diff != null && diff.ContainsKey((uint)player.BeatmapIdentifier.Difficulty) || SelectedBeatmap.LevelId == player.BeatmapIdentifier.LevelId))
-                    bm.Difficulty = player.BeatmapIdentifier.Difficulty;
+                // Apply each override to the outgoing packet only.
+                var bm = new BeatmapIdentifier
+                {
+                    LevelId = selected.LevelId,
+                    Characteristic = selected.Characteristic,
+                    Difficulty = selected.Difficulty
+                };
+                var choice = player.BeatmapIdentifier;
+                if (_configuration.AllowPerPlayerDifficulties)
+                    bm.Difficulty = ResolveDifficulty(selected, choice, diff);
                 _logger.Debug($"Start level settings for player '{player.UserName}|{player.HashedUserId}'" +
                               $"(LevelId={bm.LevelId}, Difficulty={bm.Difficulty} Modifiers={(_configuration.AllowPerPlayerModifiers ? player.Modifiers : SelectedModifiers)}) " +
                               $"Checks: (AllowPerPlayerDifficulties={_configuration.AllowPerPlayerDifficulties}, " +
                               $"diff == null? {diff == null}, " +
-                              $"diff.ContainsKey={(player.BeatmapIdentifier?.Difficulty != null && diff != null ? diff.ContainsKey((uint)player.BeatmapIdentifier.Difficulty) : "Player beatmap null or diff null")})");
+                              $"diff.ContainsKey={(choice != null && diff != null ? diff.ContainsKey((uint)choice.Difficulty) : "Player beatmap null or diff null")})");
                 _packetDispatcher.SendToPlayer(player, new StartLevelPacket
                 {
-					Beatmap = bm!,
+                    Beatmap = bm,
                     Modifiers = _configuration.AllowPerPlayerModifiers ?  player.Modifiers : SelectedModifiers,
                     StartTime = CountdownEndTime
                 }, IgnoranceChannelTypes.Reliable);
             }
         }
 
-        private void CancelCountdown()
+        private void CancelCountdown(bool keepNewVote = false)
         {
             switch (CountDownState)
             {
@@ -428,18 +494,71 @@ namespace BeatTogether.DedicatedServer.Kernel.Managers
                     _logger.Warning("Canceling countdown when there is no countdown to cancel");
                     break;
             }
-            SetCountdown(CountdownState.NotCountingDown);
+            SetCountdown(CountdownState.NotCountingDown, keepNewVote: keepNewVote);
         }
 
-        private bool PlayerMapCheck(IPlayer p)
+        private bool PlayerMapCheck(IPlayer player)
         {
-            if(p.BeatmapIdentifier == null) return false;
-            //If no map hash then treat as base game map for compat reasons and while waiting for a packet
-            var Passed = string.IsNullOrEmpty(p.MapHash);
-            //If not passed, then we have difficulties, and if we have the diff we are looking for, then we can check it for requirements.
-            if (!Passed && p.BeatmapDifficultiesRequirements.TryGetValue((uint)p.BeatmapIdentifier!.Difficulty, out string[]? Requirements))
-                Passed = !(!_configuration.AllowChroma && Requirements.Contains("Chroma")) || !(!_configuration.AllowMappingExtensions && Requirements.Contains("Mapping Extensions")) || !(!_configuration.AllowNoodleExtensions && Requirements.Contains("Noodle Extensions"));
-            return Passed;
+            var map = player.BeatmapIdentifier;
+            if (map == null) return false;
+            // Base game maps and older clients may not provide custom metadata.
+            if (string.IsNullOrEmpty(player.MapHash)) return true;
+            if (!player.BeatmapDifficultiesRequirements.TryGetValue((uint)map.Difficulty, out var requirements))
+                return false;
+            return (_configuration.AllowChroma || !requirements.Contains("Chroma"))
+                && (_configuration.AllowMappingExtensions || !requirements.Contains("Mapping Extensions"))
+                && (_configuration.AllowNoodleExtensions || !requirements.Contains("Noodle Extensions"));
+        }
+
+        private static bool MissingEntitlement(IPlayer player, BeatmapIdentifier chart) =>
+            player.WantsToPlayNextLevel && !player.IsSpectating && !player.IsBackgrounded
+            && (chart.LevelId.StartsWith("custom_level_", StringComparison.Ordinal)
+                ? player.GetEntitlement(chart) : player.GetEntitlement(chart.LevelId)) == EntitlementStatus.NotOwned;
+
+        // Each player's recommendation is a separate, mutable network object.
+        // Snapshot the three protocol fields so equal charts share a vote count.
+        private sealed record Chart(string LevelId, string Characteristic, BeatmapDifficulty Difficulty)
+        {
+            public Chart(BeatmapIdentifier map) : this(map.LevelId, map.Characteristic, map.Difficulty) { }
+        }
+
+        private readonly HashSet<Chart> _leaders = new();
+
+        private BeatmapIdentifier? SelectVotedBeatmap()
+        {
+            var players = _playerRegistry.Players;
+            // Check eligibility for the whole chart. A second recommendation
+            // without metadata must not override a known restriction.
+            var votes = players.Select(p => (Player: p, Map: p.BeatmapIdentifier))
+                .Where(v => !string.IsNullOrEmpty(v.Map?.LevelId))
+                // An incomplete difficulty list invalidates this ballot only.
+                // An explicit restriction below still disqualifies the chart.
+                .Where(v => string.IsNullOrEmpty(v.Player.MapHash)
+                    || v.Player.BeatmapDifficultiesRequirements.ContainsKey((uint)v.Map!.Difficulty))
+                .GroupBy(v => new Chart(v.Map!))
+                .Where(group => group.All(v => PlayerMapCheck(v.Player))
+                    && !players.Any(p => MissingEntitlement(p, group.First().Map!)))
+                .ToDictionary(group => group.Key, group => group.Count());
+            if (votes.Count == 0)
+            {
+                _leaders.Clear();
+                return null;
+            }
+
+            var highest = votes.Values.Max();
+            var leaders = votes.Where(pair => pair.Value == highest).Select(pair => pair.Key).ToArray();
+            // The lobby updates every 100 ms. Re-drawing an unchanged tie each tick
+            // would keep switching the selection during countdown and downloads.
+            if (SelectedBeatmap != null && _leaders.SetEquals(leaders) && _leaders.Contains(new Chart(SelectedBeatmap)))
+                return SelectedBeatmap;
+
+            _leaders.Clear();
+            _leaders.UnionWith(leaders);
+            var winner = leaders.Length == 1 ? leaders[0] : leaders[_random.Next(leaders.Length)];
+            return new BeatmapIdentifier
+            {
+                LevelId = winner.LevelId, Characteristic = winner.Characteristic, Difficulty = winner.Difficulty
+            };
         }
 
         private BeatmapIdentifier? GetSelectedBeatmap()
@@ -448,56 +567,102 @@ namespace BeatTogether.DedicatedServer.Kernel.Managers
             {
                 case SongSelectionMode.ManagerPicks:
                     {
-                        if (_playerRegistry.TryGetPlayer(_configuration.ServerOwnerId, out var p) && p.BeatmapIdentifier != null)
-                        {
-                            if (PlayerMapCheck(p))
-                                return p.BeatmapIdentifier;
-                        }
-                        return null;
+                        if (!_playerRegistry.TryGetPlayer(_configuration.ServerOwnerId, out var p)
+                            || p.BeatmapIdentifier is not { } map || !PlayerMapCheck(p))
+                            return null;
+                        // MpBeatmapPacket edits the owner's recommendation in place.
+                        // Keep the chart already announced to the lobby independent.
+                        return SnapshotSelection(map);
                     }
                 case SongSelectionMode.Vote:
-                    Dictionary<BeatmapIdentifier, int> voteDictionary = new();
-                    foreach (IPlayer player in _playerRegistry.Players.Where(p => PlayerMapCheck(p)))
-                    {
-                        if (voteDictionary.ContainsKey(player.BeatmapIdentifier!))
-                            voteDictionary[player.BeatmapIdentifier!]++;
-                        else
-                            voteDictionary.Add(player.BeatmapIdentifier!, 1);
-                    }
-                    if (!voteDictionary.Any())
-                    {
-                        return null;
-                    }
-                    BeatmapIdentifier? Selected = null;
-                    int Votes = 0;
-                    foreach (var item in voteDictionary)
-                    {
-                        _logger.Verbose($"Checking Votes for map '{item.Key.LevelId}' on characteristic '{item.Key.Characteristic}' and difficulty '{item.Key.Difficulty}' votes: {item.Value}");
-                        if (item.Value > Votes)
-                        {
-                            Selected = item.Key;
-                            Votes = item.Value;
-                        }
-                    }
-                    _logger.Verbose($"Vote: selected map '{Selected.LevelId}' characteristic '{Selected.Characteristic}' difficulty '{Selected.Difficulty}'");
-                    return Selected;
-                case SongSelectionMode.RandomPlayerPicks:
-                    if (CountDownState == CountdownState.CountingDown || CountDownState == CountdownState.NotCountingDown)
-                    {
-                        Random rand = new();
-                        int selectedPlayer = rand.Next(_playerRegistry.GetPlayerCount() - 1);
-                        RandomlyPickedPlayer = _playerRegistry.Players[selectedPlayer].HashedUserId;
-                        return PlayerMapCheck(_playerRegistry.Players[selectedPlayer]) ? _playerRegistry.Players[selectedPlayer].BeatmapIdentifier : null;
-                    }
-                    return SelectedBeatmap;
-
+                    return SelectVotedBeatmap();
                 case SongSelectionMode.ServerPicks:
                     return SelectedBeatmap!;
             };
             return null;
         }
 
-        string RandomlyPickedPlayer = string.Empty;
+        private BeatmapIdentifier SnapshotSelection(BeatmapIdentifier map)
+        {
+            var chart = new Chart(map);
+            return SelectedBeatmap != null && new Chart(SelectedBeatmap) == chart
+                ? SelectedBeatmap
+                : new BeatmapIdentifier { LevelId = chart.LevelId, Characteristic = chart.Characteristic, Difficulty = chart.Difficulty };
+        }
+
+        // Keep the draw independent of registry order and packet identity.
+        // Only keys survive a tick, never the mutable player or ballot objects.
+        private sealed class StableDraw<TKey> where TKey : notnull
+        {
+            private readonly HashSet<TKey> _keys = new();
+            private TKey _winner = default!;
+
+            public void Reset() => _keys.Clear();
+
+            public TKey Pick(TKey[] keys, Random random)
+            {
+                if (!_keys.SetEquals(keys))
+                {
+                    _keys.Clear();
+                    _keys.UnionWith(keys);
+                    _winner = keys.Length == 1 ? keys[0] : keys[random.Next(keys.Length)];
+                }
+                return _winner;
+            }
+        }
+
+        private readonly StableDraw<string> _playerDraw = new();
+
+        private (BeatmapIdentifier?, GameplayModifiers) SelectRandomPlayer()
+        {
+            // Once StartLevel has gone out, both values belong to that start.
+            if (CountDownState is CountdownState.StartBeatmapCountdown or CountdownState.WaitingForEntitlement)
+                return (SelectedBeatmap, SelectedModifiers);
+
+            var players = _playerRegistry.Players;
+            var candidates = players.Select(p => (Id: p.HashedUserId, Player: p, Map: p.BeatmapIdentifier))
+                .Where(v => v.Map != null && PlayerMapCheck(v.Player)).ToArray();
+            // A stable draw must not pin an unstartable choice while another
+            // can play. If all are missing, retain the normal entitlement UI.
+            var playable = candidates.Where(v => !players.Any(p => MissingEntitlement(p, v.Map!))).ToArray();
+            if (playable.Length > 0) candidates = playable;
+
+            BeatmapIdentifier? map = null;
+            var modifiers = new GameplayModifiers();
+            if (candidates.Length == 0)
+                _playerDraw.Reset();
+            else
+            {
+                var id = _playerDraw.Pick(candidates.Select(v => v.Id).ToArray(), _random);
+                var chosen = candidates.First(v => v.Id == id);
+                map = SnapshotSelection(chosen.Map!);
+                modifiers = chosen.Player.Modifiers.Copy();
+            }
+            modifiers.NoFailOn0Energy |= _configuration.ApplyNoFailModifier;
+            return (map, SelectedModifiers.ToFlags() == modifiers.ToFlags() ? SelectedModifiers : modifiers);
+        }
+
+        private readonly StableDraw<int> _modifierDraw = new();
+
+        private GameplayModifiers SelectVotedModifiers()
+        {
+            // Draw among tied leaders using the original vote flags. No Fail
+            // is applied afterwards and never changes the cached ballot key.
+            var votes = _playerRegistry.Players.Select(p => p.Modifiers)
+                .Where(m => m != null).GroupBy(m => m.ToFlags()).ToArray();
+            var winner = new GameplayModifiers();
+            if (votes.Length == 0)
+                _modifierDraw.Reset();
+            else
+            {
+                var highest = votes.Max(group => group.Count());
+                var leaders = votes.Where(group => group.Count() == highest).Select(group => group.Key).ToArray();
+                var flags = _modifierDraw.Pick(leaders, _random);
+                winner = votes.First(group => group.Key == flags).First().Copy();
+            }
+            winner.NoFailOn0Energy |= _configuration.ApplyNoFailModifier;
+            return SelectedModifiers.ToFlags() == winner.ToFlags() ? SelectedModifiers : winner;
+        }
 
         private GameplayModifiers GetSelectedModifiers()
 		{
@@ -508,45 +673,7 @@ namespace BeatTogether.DedicatedServer.Kernel.Managers
                         return ServerOwner.Modifiers;
                     return EmptyModifiers;
                 case SongSelectionMode.Vote:
-                    GameplayModifiers gameplayModifiers = new();
-                    Dictionary<GameplayModifiers, int> voteDictionary = new();
-                    foreach (IPlayer player in _playerRegistry.Players.Where(p => p.Modifiers != null))
-                    {
-                        if (voteDictionary.ContainsKey(player.Modifiers))
-                            voteDictionary[player.Modifiers]++;
-                        else
-                            voteDictionary.Add(player.Modifiers!, 1);
-                    }
-                    if (!voteDictionary.Any())
-                    {
-                        int Votes = 0;
-                        foreach (var item in voteDictionary)
-                        {
-                            if (item.Value > Votes)
-                            {
-                                gameplayModifiers = item.Key;
-                                Votes = item.Value;
-                            }
-                        }
-                    }
-                    if(_configuration.ApplyNoFailModifier)
-                        gameplayModifiers.NoFailOn0Energy = true;
-                    return gameplayModifiers;
-                case SongSelectionMode.RandomPlayerPicks:
-                    if (RandomlyPickedPlayer == string.Empty)
-                    {
-                        GameplayModifiers Modifiers = new()
-                        {
-                            NoFailOn0Energy = _configuration.ApplyNoFailModifier
-                        };
-                        return Modifiers;
-                    }
-                    gameplayModifiers = new();
-                    if (_playerRegistry.TryGetPlayer(RandomlyPickedPlayer, out var Randomplayer))
-                        gameplayModifiers = Randomplayer.Modifiers;
-                    if (_configuration.ApplyNoFailModifier)
-                        gameplayModifiers.NoFailOn0Energy = true;
-                    return gameplayModifiers;
+                    return SelectVotedModifiers();
                 case SongSelectionMode.ServerPicks:
                     return SelectedModifiers;
             };
