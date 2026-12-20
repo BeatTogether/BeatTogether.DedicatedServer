@@ -34,6 +34,8 @@ namespace BeatTogether.DedicatedServer.Ignorance.IgnoranceCore
         // - Fruity devices
         public bool IsFruityDevice;
         public bool BindAllInterfaces;
+        public System.Action<uint, uint, uint, uint>? TestCounters;
+        public System.Action<SendSample>? TestSend;
 
         public bool IsAlive => WorkerThread != null && WorkerThread.IsAlive;
 
@@ -80,8 +82,8 @@ namespace BeatTogether.DedicatedServer.Ignorance.IgnoranceCore
             };
 
             // Drain queues.
-            if (Incoming != null) while (Incoming.TryDequeue(out _)) ;
-            if (Outgoing != null) while (Outgoing.TryDequeue(out _)) ;
+            while (Incoming.TryDequeue(out var incoming)) incoming.Payload.Dispose();
+            while (Outgoing.TryDequeue(out var outgoing)) outgoing.Payload.Dispose();
             if (Commands != null) while (Commands.TryDequeue(out _)) ;
             if (ConnectionEvents != null) while (ConnectionEvents.TryDequeue(out _)) ;
             if (DisconnectionEvents != null) while (DisconnectionEvents.TryDequeue(out _)) ;
@@ -95,6 +97,36 @@ namespace BeatTogether.DedicatedServer.Ignorance.IgnoranceCore
                 Debug.Log("Ignorance Server: Dispatched worker thread.");
         }
 
+        private readonly object _outgoingGate = new();
+        private long _overflows;
+
+        // Transfer ownership to the worker or release here. Never spin on a
+        // full outgoing queue: the network thread may itself be backpressured.
+        internal bool QueueOutgoing(IgnoranceOutgoingPacket packet)
+        {
+            bool stopping;
+            lock (_outgoingGate)
+            {
+                stopping = CeaseOperation;
+                if (!stopping && Outgoing.TryEnqueue(packet))
+                    return true;
+            }
+            RejectOutgoing(packet, stopping ? "stopping" : "queue_full");
+            return false;
+        }
+
+        private void RejectOutgoing(IgnoranceOutgoingPacket packet, string reason)
+        {
+            packet.Payload.Dispose();
+            TestSend?.Invoke(new(packet.TraceFrame, packet.NativePeerId, packet.Channel,
+                null, null, null, null, null, QueueFailure: reason));
+            if (reason != "queue_full") return;
+            // Report saturation without making it worse by logging every packet.
+            long count = Interlocked.Increment(ref _overflows);
+            if (Verbosity > 0 && (count & (count - 1)) == 0)
+                Debug.LogWarning($"Ignorance: outgoing queue full. Rejected {count} unsent packets.");
+        }
+
         public void Stop()
         {
             // v1.4.0b7: Mirror may call this; if the worker thread isn't alive then don't announce it.
@@ -103,7 +135,8 @@ namespace BeatTogether.DedicatedServer.Ignorance.IgnoranceCore
                 if (Verbosity > 0)
                     Debug.Log("Ignorance Server: Server stop acknowledged. Depending on network load, this may take a moment or two...");
 
-                CeaseOperation = true;
+                lock (_outgoingGate)
+                    CeaseOperation = true;
             }
         }
 
@@ -167,6 +200,7 @@ namespace BeatTogether.DedicatedServer.Ignorance.IgnoranceCore
             // Set the port too.
             serverAddress.Port = (ushort)setupInfo.Port;
             serverPeerArray = new Peer[setupInfo.Peers];
+            var poseCadence = new PoseCadence?[setupInfo.Peers];
 
             using (serverENetHost = new Host())
             {
@@ -186,9 +220,26 @@ namespace BeatTogether.DedicatedServer.Ignorance.IgnoranceCore
                     return;
                 }
 
-                // Loop until we're told to cease operations.
+                var poseBatch = new PoseSendBatch(serverPeerArray.Length, serverENetHost.Flush);
+
+                // Sample only on the ENet thread. Service can consume a batch of datagrams
+                // without dispatching a managed packet (e.g. ACKs and retransmissions).
+                long nextSample = 0;
+                uint lastReceived = 0, lastSent = 0;
                 while (!CeaseOperation)
                 {
+                    if (TestCounters != null)
+                    {
+                        uint received = serverENetHost.PacketsReceived, sent = serverENetHost.PacketsSent;
+                        long now = Environment.TickCount64;
+                        if (received != lastReceived || sent != lastSent || now >= nextSample)
+                        {
+                            nextSample = now + 1000;
+                            lastReceived = received;
+                            lastSent = sent;
+                            TestCounters(received, sent, serverENetHost.BytesReceived, serverENetHost.BytesSent);
+                        }
+                    }
                     // Intermission: Command Handling
                     while (Commands.TryDequeue(out IgnoranceCommandPacket commandPacket))
                     {
@@ -256,18 +307,36 @@ namespace BeatTogether.DedicatedServer.Ignorance.IgnoranceCore
 
                     // Step One:
                     // ---> Sending to peers
-                    while (Outgoing.TryDequeue(out IgnoranceOutgoingPacket outgoingPacket))
+                    poseBatch.Reset();
+                    while (!CeaseOperation && Outgoing.TryDequeue(out IgnoranceOutgoingPacket outgoingPacket))
                     {
                         // Only create a packet if the server knows the peer.
-                        if (serverPeerArray[outgoingPacket.NativePeerId].IsSet)
+                        var peer = serverPeerArray[outgoingPacket.NativePeerId];
+                        if (peer.IsSet)
                         {
-                            int ret = serverPeerArray[outgoingPacket.NativePeerId].Send(outgoingPacket.Channel, ref outgoingPacket.Payload);
+                            bool protectedPose = false;
+                            int ret = outgoingPacket.Pose.Sender == 0
+                                ? peer.Send(outgoingPacket.Channel, ref outgoingPacket.Payload)
+                                : (poseCadence[outgoingPacket.NativePeerId] ??= new PoseCadence())
+                                    .Send(ref outgoingPacket, peer, poseBatch, out protectedPose);
+                            poseBatch.Record(outgoingPacket.NativePeerId, outgoingPacket.Channel, ret, protectedPose);
+                            TestSend?.Invoke(new(outgoingPacket.TraceFrame, outgoingPacket.NativePeerId,
+                                outgoingPacket.Channel, peer.Port, ret, peer.RoundTripTime,
+                                peer.PacketsThrottle, peer.PacketsLost, protectedPose));
 
-                            if (ret < 0 && setupInfo.Verbosity > 0)
-                                Debug.LogWarning($"Ignorance: Server instance ENet error {ret} while sending packet to Peer {outgoingPacket.NativePeerId}.");
+                            // ENet only takes ownership on a successful enqueue.
+                            if (ret < 0)
+                            {
+                                outgoingPacket.Payload.Dispose();
+                                if (setupInfo.Verbosity > 0)
+                                    Debug.LogWarning($"Ignorance: Server instance ENet error {ret} while sending packet to Peer {outgoingPacket.NativePeerId}.");
+                            }
                         }
                         else
                         {
+                            outgoingPacket.Payload.Dispose();
+                            TestSend?.Invoke(new(outgoingPacket.TraceFrame, outgoingPacket.NativePeerId,
+                                outgoingPacket.Channel, null, null, null, null, null));
                             // A peer might have disconnected, this is OK - just log the packet if set to paranoid.
                             if (setupInfo.Verbosity > 1)
                                 Debug.LogWarning("Ignorance: Server instance can't send packet, a native peer object is not set. This may be normal if the Peer has disconnected before this send cycle.");
@@ -321,6 +390,7 @@ namespace BeatTogether.DedicatedServer.Ignorance.IgnoranceCore
 
                                 // Assign a reference to the Peer.
                                 serverPeerArray[incomingPeer.ID] = incomingPeer;
+                                poseCadence[incomingPeer.ID] = null;
                                 break;
 
                             // Disconnect/Timeout. Mirror doesn't care if it's either, so we lump them together.
@@ -382,15 +452,22 @@ namespace BeatTogether.DedicatedServer.Ignorance.IgnoranceCore
                 if (Verbosity > 0)
                     Debug.Log("Ignorance: Server instance thread shutdown commencing. Flushing connections.");
 
+                // Stop excludes new producers. The worker remains the sole
+                // consumer until all queued native payloads are accounted for.
+                while (Outgoing.TryDequeue(out var pending))
+                    RejectOutgoing(pending, "stopping");
+
                 // Cleanup and flush everything.
                 serverENetHost.Flush();
-
                 // Kick everyone.
                 for (int i = 0; i < serverPeerArray.Length; i++)
                 {
                     if (!serverPeerArray[i].IsSet) continue;
                     serverPeerArray[i].DisconnectNow(0);
                 }
+                // Include any final disconnect datagrams generated by DisconnectNow.
+                TestCounters?.Invoke(serverENetHost.PacketsReceived, serverENetHost.PacketsSent,
+                    serverENetHost.BytesReceived, serverENetHost.BytesSent);
             }
 
             if (setupInfo.Verbosity > 0)

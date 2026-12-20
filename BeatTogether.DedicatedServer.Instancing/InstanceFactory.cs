@@ -62,6 +62,7 @@ namespace BeatTogether.DedicatedServer.Instancing
             instanceConfig.GameplayModifiersMask = serverInstance.GameplayModifiersMask;
             instanceConfig.BeatmapDifficultyMask = serverInstance.BeatmapDifficultyMask;
             instanceConfig.SongPacksMask = serverInstance.SongPackMasks;
+            instanceConfig.SupportedVersionRange = serverInstance.SupportedVersionRange;
             instanceConfig.DestroyInstanceTimeout = serverInstance.ServerStartJoinTimeout;
             instanceConfig.ServerName = serverInstance.ServerName;
             instanceConfig.CountdownConfig.BeatMapStartCountdownTime = Math.Max(serverInstance.BeatmapStartTime, 0L);
@@ -79,8 +80,9 @@ namespace BeatTogether.DedicatedServer.Instancing
             var instance = scope.ServiceProvider.GetRequiredService<IDedicatedInstance>();
             if (!_instanceRegistry.AddInstance(instance))
             {
+                _portAllocator.ReleasePort(instanceConfig.Port);
+                scope.Dispose();
                 return null;
-
             }
             instance.StopEvent += HandleStopEvent;
 

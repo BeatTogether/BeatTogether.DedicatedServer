@@ -16,6 +16,8 @@
   </ItemGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="BeatTogether.DedicatedServer.Kernel" />
+    <InternalsVisibleTo Include="BeatTogether.DedicatedServer.Tests" />
     <PackageReference Include="Serilog" Version="2.12.0" />
   </ItemGroup>
 

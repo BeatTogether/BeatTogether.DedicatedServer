@@ -84,19 +84,23 @@ namespace BeatTogether.DedicatedServer.Ignorance.IgnoranceThirdparty
         /// <param name="item"></param>
         public void Enqueue(T item)
         {
-            var next = _producerCursor.ReadAcquireFence() + 1;
+            while (!TryEnqueue(item)) Thread.SpinWait(1);
+        }
 
-            long wrapPoint = next - _entries.Length;
-            long min = _consumerCursor.ReadAcquireFence();
-
-            while (wrapPoint > min)
+        // Release/acquire makes a completed item visible to the consumer. It
+        // cannot reserve a slot for concurrent producers. Serialize reservation,
+        // struct copy and publication together, leaving dequeue lock-free.
+        public bool TryEnqueue(T item)
+        {
+            lock (_entries)
             {
-                min = _consumerCursor.ReadAcquireFence();
-                Thread.SpinWait(1);
+                var next = _producerCursor.ReadAcquireFence() + 1;
+                if (next - _entries.Length > _consumerCursor.ReadAcquireFence())
+                    return false;
+                this[next] = item;
+                _producerCursor.WriteReleaseFence(next);
+                return true;
             }
-
-            this[next] = item;
-            _producerCursor.WriteReleaseFence(next); // makes sure we write the data in _entries before we update the producer cursor
         }
 
         /// <summary>

@@ -25,4 +25,7 @@
     <ProjectReference Include="..\BeatTogether.DedicatedServer.Messaging\BeatTogether.DedicatedServer.Messaging.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="BeatTogether.DedicatedServer.Tests" />
+  </ItemGroup>
 </Project>

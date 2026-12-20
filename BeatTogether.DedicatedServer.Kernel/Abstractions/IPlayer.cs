@@ -62,7 +62,10 @@ namespace BeatTogether.DedicatedServer.Kernel.Abstractions
         public AccessLevel GetAccessLevel();
         public void SetAccessLevel(AccessLevel newAccessLevel);
         EntitlementStatus GetEntitlement(string levelId);
+        EntitlementStatus GetEntitlement(BeatmapIdentifier chart);
+        bool SelectEntitlementChart(BeatmapIdentifier chart);
         void SetEntitlement(string levelId, EntitlementStatus entitlement);
+        void InvalidateEntitlements();
         bool UpdateEntitlement { get; set; }
 
         public string MapHash { get; set; }
