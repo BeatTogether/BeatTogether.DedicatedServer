@@ -3,6 +3,7 @@ using BeatTogether.DedicatedServer.Ignorance.IgnoranceCore;
 using BeatTogether.DedicatedServer.Kernel.Abstractions;
 using BeatTogether.DedicatedServer.Kernel.Configuration;
 using BeatTogether.DedicatedServer.Kernel.Enums;
+using BeatTogether.DedicatedServer.Kernel.Managers;
 using BeatTogether.DedicatedServer.Kernel.Managers.Abstractions;
 using BeatTogether.DedicatedServer.Messaging.Enums;
 using BeatTogether.DedicatedServer.Messaging.Models;
@@ -51,29 +52,33 @@ namespace BeatTogether.DedicatedServer.Kernel.PacketHandlers.MultiplayerSession.
             }
             else
             {
-                if (_lobbyManager.SelectedBeatmap != null)
+                if (_lobbyManager.SelectedBeatmap is { } selected)
                 {
-                    if(sender.GetEntitlement(_lobbyManager.SelectedBeatmap.LevelId) != EntitlementStatus.Ok)
+                    if(sender.GetEntitlement(selected.LevelId) != EntitlementStatus.Ok)
                         _packetDispatcher.SendToPlayer(sender, new GetIsEntitledToLevelPacket
                         {
-                            LevelId = _lobbyManager.SelectedBeatmap.LevelId
+                            LevelId = selected.LevelId
                         }, IgnoranceChannelTypes.Reliable);
 
                     if(_lobbyManager.CountDownState == CountdownState.WaitingForEntitlement || _lobbyManager.CountDownState == CountdownState.StartBeatmapCountdown)
                     {
-                        BeatmapIdentifier Beatmap = _lobbyManager.SelectedBeatmap!;
+                        var difficulty = selected.Difficulty;
                         GameplayModifiers Modifiers = _lobbyManager.SelectedModifiers;
                         if (_configuration.AllowPerPlayerModifiers)
                             Modifiers = sender.Modifiers;
                         if (_configuration.AllowPerPlayerDifficulties)
                         {
                             var diff = _lobbyManager.GetSelectedBeatmapDifficultiesRequirements();
-                            if (sender.BeatmapIdentifier != null && diff != null && diff.ContainsKey((uint)sender.BeatmapIdentifier.Difficulty))
-                                Beatmap.Difficulty = sender.BeatmapIdentifier.Difficulty;
+                            difficulty = LobbyManager.ResolveDifficulty(selected, sender.BeatmapIdentifier, diff);
                         }
                         _packetDispatcher.SendToPlayer(sender, new StartLevelPacket
                         {
-                            Beatmap = Beatmap,
+                            Beatmap = new BeatmapIdentifier
+                            {
+                                LevelId = selected.LevelId,
+                                Characteristic = selected.Characteristic,
+                                Difficulty = difficulty
+                            },
                             Modifiers = Modifiers,
                             StartTime = _lobbyManager.CountdownEndTime
                         }, IgnoranceChannelTypes.Reliable);
