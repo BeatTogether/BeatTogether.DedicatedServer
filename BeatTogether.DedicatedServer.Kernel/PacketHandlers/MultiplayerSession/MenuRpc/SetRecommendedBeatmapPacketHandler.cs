@@ -33,9 +33,11 @@ namespace BeatTogether.DedicatedServer.Kernel.PacketHandlers.MultiplayerSession.
 
             if (sender.CanRecommendBeatmaps)
 			{
-                if(sender.BeatmapIdentifier != null && sender.BeatmapIdentifier.LevelId != packet.BeatmapIdentifier.LevelId)
+                if (sender.BeatmapIdentifier is { } previous
+                    && (previous.LevelId != packet.BeatmapIdentifier.LevelId
+                        || previous.Characteristic != packet.BeatmapIdentifier.Characteristic))
                 {
-                    sender.BeatmapDifficultiesRequirements.Clear();
+                    sender.BeatmapDifficultiesRequirements = new();
                     sender.MapHash = string.Empty;
                 }
 				sender.BeatmapIdentifier = packet.BeatmapIdentifier;

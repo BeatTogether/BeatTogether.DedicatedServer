@@ -319,22 +319,20 @@ namespace BeatTogether.DedicatedServer.Kernel.Managers
         //TODO do something better than iterating, probs gonna be storing this server side anyway at some point soon
         public Dictionary<uint, string[]>? GetSelectedBeatmapDifficultiesRequirements()
         {
-            if (!SelectedBeatmap!.LevelId.StartsWith("custom_level_"))
-            {
-				return null;
-			}
+            var selected = SelectedBeatmap;
+            if (selected == null || !selected.LevelId.StartsWith("custom_level_"))
+                return null;
 
-            var selectedLevelHash = SelectedBeatmap!.LevelId.Substring(13);
-
+            var selectedLevelHash = selected.LevelId.Substring(13);
+            // An MpBeatmapPacket describes one characteristic, not every chart on the song.
             foreach (var player in _playerRegistry.Players)
             {
-                _logger.Verbose($"GetDiffRequirements checking: SelectedHash {selectedLevelHash} Player MapHash {player.MapHash}");
-                if(selectedLevelHash == player.MapHash)
-                {
+                var map = player.BeatmapIdentifier;
+                if (player.MapHash == selectedLevelHash && map?.LevelId == selected.LevelId
+                    && map.Characteristic == selected.Characteristic
+                    && player.BeatmapDifficultiesRequirements.ContainsKey((uint)selected.Difficulty))
                     return player.BeatmapDifficultiesRequirements;
-                }
             }
-            _logger.Error($"Failed to find matching requirements searched SelectedHash {selectedLevelHash}");
             return null;
         }
 
@@ -373,6 +371,17 @@ namespace BeatTogether.DedicatedServer.Kernel.Managers
             _logger.Debug($"CountdownEndTime final set to '{CountdownEndTime}' CountdownState '{CountDownState}' countdown is '{countdown}' RunTime is '{_instance.RunTime}'");
         }
 
+        internal static BeatmapDifficulty ResolveDifficulty(BeatmapIdentifier selected,
+            BeatmapIdentifier? choice, Dictionary<uint, string[]>? requirements)
+        {
+            // Base game and older clients can choose the same characteristic without metadata.
+            // Carry a preference across songs or characteristics only if that difficulty exists.
+            if (choice != null && ((choice.LevelId == selected.LevelId && choice.Characteristic == selected.Characteristic)
+                || requirements?.ContainsKey((uint)choice.Difficulty) == true))
+                return choice.Difficulty;
+            return selected.Difficulty;
+        }
+
         //Checks the lobby settings and sends the player the correct beatmap
         private void StartBeatmapPacket()
         {
@@ -388,21 +397,28 @@ namespace BeatTogether.DedicatedServer.Kernel.Managers
                 return;
             }
             var diff = GetSelectedBeatmapDifficultiesRequirements();
-            BeatmapIdentifier bm = SelectedBeatmap!;
+            var selected = SelectedBeatmap!;
             foreach (var player in _playerRegistry.Players)
             {
-                // Check that PPD is enabled and that the difficulty the player has selected
-                // exists on the level or if the player has the same map selected
-                if (_configuration.AllowPerPlayerDifficulties && player.BeatmapIdentifier != null && (diff != null && diff.ContainsKey((uint)player.BeatmapIdentifier.Difficulty) || SelectedBeatmap.LevelId == player.BeatmapIdentifier.LevelId))
-                    bm.Difficulty = player.BeatmapIdentifier.Difficulty;
+                // The lobby selection can also be the owner's recommendation.
+                // Apply each override to the outgoing packet only.
+                var bm = new BeatmapIdentifier
+                {
+                    LevelId = selected.LevelId,
+                    Characteristic = selected.Characteristic,
+                    Difficulty = selected.Difficulty
+                };
+                var choice = player.BeatmapIdentifier;
+                if (_configuration.AllowPerPlayerDifficulties)
+                    bm.Difficulty = ResolveDifficulty(selected, choice, diff);
                 _logger.Debug($"Start level settings for player '{player.UserName}|{player.HashedUserId}'" +
                               $"(LevelId={bm.LevelId}, Difficulty={bm.Difficulty} Modifiers={(_configuration.AllowPerPlayerModifiers ? player.Modifiers : SelectedModifiers)}) " +
                               $"Checks: (AllowPerPlayerDifficulties={_configuration.AllowPerPlayerDifficulties}, " +
                               $"diff == null? {diff == null}, " +
-                              $"diff.ContainsKey={(player.BeatmapIdentifier?.Difficulty != null && diff != null ? diff.ContainsKey((uint)player.BeatmapIdentifier.Difficulty) : "Player beatmap null or diff null")})");
+                              $"diff.ContainsKey={(choice != null && diff != null ? diff.ContainsKey((uint)choice.Difficulty) : "Player beatmap null or diff null")})");
                 _packetDispatcher.SendToPlayer(player, new StartLevelPacket
                 {
-					Beatmap = bm!,
+                    Beatmap = bm,
                     Modifiers = _configuration.AllowPerPlayerModifiers ?  player.Modifiers : SelectedModifiers,
                     StartTime = CountdownEndTime
                 }, IgnoranceChannelTypes.Reliable);
