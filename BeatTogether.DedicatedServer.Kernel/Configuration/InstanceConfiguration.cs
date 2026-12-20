@@ -1,10 +1,12 @@
-﻿using BeatTogether.Core.Enums;
+﻿using System.Net;
+using BeatTogether.Core.Enums;
 using BeatTogether.Core.Models;
 
 namespace BeatTogether.DedicatedServer.Kernel.Configuration
 {
     public sealed class InstanceConfiguration
     {
+        public IPAddress BindAddress { get; set; } = IPAddress.Any;
         public int Port { get; set; }
         public string Secret { get; set; } = string.Empty;
         public string Code { get; set; } = string.Empty;

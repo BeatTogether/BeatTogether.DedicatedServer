@@ -9,6 +9,7 @@ using BeatTogether.DedicatedServer.Kernel.Configuration;
 using BeatTogether.DedicatedServer.Kernel.ENet;
 using BeatTogether.DedicatedServer.Kernel.Extensions;
 using BeatTogether.DedicatedServer.Messaging.Enums;
+using BeatTogether.DedicatedServer.Messaging;
 using BeatTogether.DedicatedServer.Messaging.Models;
 using BeatTogether.DedicatedServer.Messaging.Packets;
 using BeatTogether.DedicatedServer.Messaging.Packets.MultiplayerSession.MenuRpc;
@@ -66,7 +67,7 @@ namespace BeatTogether.DedicatedServer.Kernel
             InstanceConfiguration configuration,
             IPlayerRegistry playerRegistry,
             IServiceProvider serviceProvider)
-            : base (configuration.Port)
+            : base(configuration.Port, configuration.BindAddress)
         {
             _configuration = configuration;
             _playerRegistry = playerRegistry;
@@ -238,6 +239,14 @@ namespace BeatTogether.DedicatedServer.Kernel
             try
             {
                 connectionRequestData.ReadFrom(ref Data);
+                if (Data.RemainingSize != 0 ||
+                    connectionRequestData.CompatibilityVersion != GameProtocol.CompatibilityVersion)
+                {
+                    _logger.Warning("Rejecting incompatible connection (CompatibilityVersion='{CompatibilityVersion}').",
+                        connectionRequestData.CompatibilityVersion);
+                    PlayerNoJoin = true;
+                    goto EndOfTryAccept;
+                }
             }
             catch (Exception ex)
             {
@@ -294,8 +303,18 @@ namespace BeatTogether.DedicatedServer.Kernel
                 connectionRequestData.PlayerSessionId
             )
             {
-                SortIndex = sortIndex
+                SortIndex = sortIndex,
+                CompatibilityVersion = connectionRequestData.CompatibilityVersion
             };
+            // Validate the pending player session before registering the connection.
+            // Failed sessions must not leave a ghost player occupying a slot.
+            if (!GetPlayerRegistry().RemoveExtraPlayerSessionDataAndApply(player))
+            {
+                ReleaseSortIndex(player.SortIndex);
+                ReleaseConnectionId(player.ConnectionId);
+                PlayerNoJoin = true;
+                goto EndOfTryAccept;
+            }
             if (!_playerRegistry.AddPlayer(player))
             {
                 ReleaseSortIndex(player.SortIndex);
@@ -324,19 +343,13 @@ namespace BeatTogether.DedicatedServer.Kernel
             if (_waitForPlayerCts != null)
                 _waitForPlayerCts.Cancel();
 
-            //UserID, UserName, and session
-            if (!GetPlayerRegistry().RemoveExtraPlayerSessionDataAndApply(player))
-            {
-                goto EndOfTryAccept;
-            }
-
-
             return player;
 
             EndOfTryAccept:
             if (PlayerNoJoin)
             {
-                GetPlayerRegistry().RemoveExtraPlayerSessionData(connectionRequestData.PlayerSessionId);
+                if (!string.IsNullOrEmpty(connectionRequestData.PlayerSessionId))
+                    GetPlayerRegistry().RemoveExtraPlayerSessionData(connectionRequestData.PlayerSessionId);
                 string[] Players = _playerRegistry.Players.Select(p => p.HashedUserId).ToArray();
                 PlayerDisconnectBeforeJoining?.Invoke(_configuration.Secret, endPoint, Players);
                 return null;
@@ -370,7 +383,8 @@ namespace BeatTogether.DedicatedServer.Kernel
                     RemoteConnectionId = player.ConnectionId,
                     UserId = player.HashedUserId,
                     UserName = player.UserName,
-                    IsConnectionOwner = false
+                    IsConnectionOwner = false,
+                    CompatibilityVersion = player.CompatibilityVersion
                 },
                 new PlayerSortOrderPacket
                 {
@@ -410,7 +424,8 @@ namespace BeatTogether.DedicatedServer.Kernel
                         RemoteConnectionId = 0,
                         UserId = _configuration.ServerId,
                         UserName = _configuration.ServerName,
-                        IsConnectionOwner = true
+                        IsConnectionOwner = true,
+                        CompatibilityVersion = GameProtocol.CompatibilityVersion
                     },
                 new PlayerStatePacket
                     {
@@ -445,7 +460,8 @@ namespace BeatTogether.DedicatedServer.Kernel
                         RemoteConnectionId = p.ConnectionId,
                         UserId = p.HashedUserId,
                         UserName = p.UserName,
-                        IsConnectionOwner = false
+                        IsConnectionOwner = false,
+                        CompatibilityVersion = p.CompatibilityVersion
                     });
                     MakeBigPacketToSendToPlayer.Add(new PlayerSortOrderPacket
                     {
@@ -471,10 +487,11 @@ namespace BeatTogether.DedicatedServer.Kernel
                 {
                     // Send player to player data to new player
                     ((PlayerIdentityPacket)SendToPlayerFromPlayers[0]).PlayerState = p.State;
-                    ((PlayerIdentityPacket)SendToPlayerFromPlayers[0]).PlayerAvatar = p.Avatar;
+                    //((PlayerIdentityPacket)SendToPlayerFromPlayers[0]).PlayerAvatar = p.Avatar;
                     ((PlayerIdentityPacket)SendToPlayerFromPlayers[0]).Random = new ByteArray { Data = p.Random };
                     ((PlayerIdentityPacket)SendToPlayerFromPlayers[0]).PublicEncryptionKey = new ByteArray { Data = p.PublicEncryptionKey };
-                    ((MpPlayerData)SendToPlayerFromPlayers[1]).PlatformID = p.PlatformUserId;
+					((PlayerIdentityPacket)SendToPlayerFromPlayers[0]).GameSpecificData = new BeatSaberPlayerIdentityPacketData(p.Avatar, p.ActiveHand);
+					((MpPlayerData)SendToPlayerFromPlayers[1]).PlatformID = p.PlatformUserId;
                     ((MpPlayerData)SendToPlayerFromPlayers[1]).Platform = p.PlayerPlatform.Convert();
                     ((MpPlayerData)SendToPlayerFromPlayers[1]).ClientVersion = p.PlayerClientVersion.ToString();
                     

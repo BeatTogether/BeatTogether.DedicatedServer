@@ -47,6 +47,11 @@ namespace BeatTogether.DedicatedServer.Instancing
 
             var instanceConfig = scope.ServiceProvider.GetRequiredService<InstanceConfiguration>();
             instanceConfig.Port = (int)Port!;
+            // A local test lobby should only accept connections from this machine.
+            // Public endpoints may be behind NAT and need the wildcard bind.
+            var host = IPAddress.Parse(_config.HostEndpoint);
+            if (IPAddress.IsLoopback(host))
+                instanceConfig.BindAddress = host;
             instanceConfig.Secret = serverInstance.Secret;
             instanceConfig.Code = serverInstance.Code;
             instanceConfig.ServerId = serverInstance.InstanceId;

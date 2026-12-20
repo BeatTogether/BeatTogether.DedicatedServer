@@ -1,4 +1,4 @@
-﻿using BeatTogether.DedicatedServer.Messaging.Abstractions;
+using BeatTogether.DedicatedServer.Messaging.Abstractions;
 using BeatTogether.DedicatedServer.Messaging.Util;
 
 namespace BeatTogether.DedicatedServer.Messaging.Models
@@ -37,7 +37,10 @@ namespace BeatTogether.DedicatedServer.Messaging.Models
 			ulong hash = MurmurHash2(value);
 			for(int i = 0; i < hashCount; i++)
             {
-				SetBits((int)(hash % (ulong)((long)BitCount)), 1UL);
+				// SetBits returns a new mask; retain it on this mutable state object.
+                var updated = SetBits((int)(hash % (ulong)((long)BitCount)), 1UL);
+                Top = updated.Top;
+                Bottom = updated.Bottom;
 				hash >>= hashBits;
 			}
         }

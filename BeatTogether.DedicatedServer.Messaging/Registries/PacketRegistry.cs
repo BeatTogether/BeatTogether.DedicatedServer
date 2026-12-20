@@ -14,7 +14,7 @@ namespace BeatTogether.DedicatedServer.Messaging.Registries
             AddPacket<PlayerLatencyPacket>(PacketType.PlayerLatencyUpdate);
             AddPacket<PlayerDisconnectedPacket>(PacketType.PlayerDisconnected);
             AddPacket<PlayerSortOrderPacket>(PacketType.PlayerSortOrderUpdate);
-            AddPacket<PlayerAvatarPacket>(PacketType.PlayerAvatarUpdate);
+            AddSubPacketRegistry<BeatSaberPacketRegistry>(PacketType.GameSpecificMessageType);
             AddPacket<KickPlayerPacket>(PacketType.KickPlayer);
             AddPacket<PlayerStatePacket>(PacketType.PlayerStateUpdate);
             AddSubPacketRegistry<MultiplayerSessionPacketRegistry>(PacketType.MultiplayerSession);

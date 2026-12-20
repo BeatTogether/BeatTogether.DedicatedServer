@@ -15,6 +15,8 @@ namespace BeatTogether.DedicatedServer.Kernel.Abstractions
         byte RemoteConnectionId { get; }
         //string UserId { get; }
         string UserName { get; }
+        string CompatibilityVersion { get; set; }
+        MultiplayerActiveHand ActiveHand { get; set; }
         //string PlayerSessionId { get; }
 
         byte[]? Random { get; set; }
@@ -28,7 +30,9 @@ namespace BeatTogether.DedicatedServer.Kernel.Abstractions
         RollingAverage Latency { get; }
         long SyncTime { get; }
         int SortIndex { get; set; }
-        MultiplayerAvatarsData Avatar { get; set; }
+
+		// TODO: Change to BeatSaberPlayerIdentityPacketData aka TGameSpecificData
+		MultiplayerAvatarsData Avatar { get; set; }
         bool IsReady { get; set; }
 
         BeatmapIdentifier? BeatmapIdentifier { get; set; }

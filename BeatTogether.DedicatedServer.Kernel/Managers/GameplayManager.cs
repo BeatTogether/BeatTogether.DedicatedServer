@@ -199,7 +199,9 @@ namespace BeatTogether.DedicatedServer.Kernel.Managers
 
             State = GameplayManagerState.Results;
 
-            if (_levelCompletionResults.Values.Any(result => result.LevelEndStateType == LevelEndStateType.Cleared) && _instance._configuration.CountdownConfig.ResultsScreenTime != 0)
+            // Failed rounds also need time to show their results. Returning immediately
+            // races the clients' failure/results UI and can skip it entirely.
+            if (_levelCompletionResults.Values.Any(result => result.LevelEndStateType is LevelEndStateType.Cleared or LevelEndStateType.Failed) && _instance._configuration.CountdownConfig.ResultsScreenTime != 0)
                 await Task.Delay((int)_instance._configuration.CountdownConfig.ResultsScreenTime, cancellationToken);
 
             // End gameplay and reset

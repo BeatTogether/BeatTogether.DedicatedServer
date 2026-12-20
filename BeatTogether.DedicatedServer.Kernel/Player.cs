@@ -19,6 +19,8 @@ namespace BeatTogether.DedicatedServer.Kernel
         public byte RemoteConnectionId => 0;
         public string HashedUserId { get; set; }
         public string UserName { get; }
+        public string CompatibilityVersion { get; set; } = string.Empty;
+        public MultiplayerActiveHand ActiveHand { get; set; }
         public string PlayerSessionId { get; set; }
 
         public uint ENetPeerId { get; set; }
