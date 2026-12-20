@@ -1,5 +1,4 @@
 ﻿using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Net;
 using BeatTogether.Core.Enums;
@@ -59,7 +58,8 @@ namespace BeatTogether.DedicatedServer.Kernel
         public bool FinishedLevel => State.Contains("finished_level"); //If the player has finished the level
         public bool InMenu => State.Contains("in_menu"); //Should be true while in lobby
 
-        private readonly ConcurrentDictionary<string, EntitlementStatus> _entitlements = new(); //Set a max amount of like 50 or something.
+        private readonly Dictionary<(string LevelId, string? Characteristic, BeatmapDifficulty Difficulty), EntitlementStatus> _entitlements = new();
+        private (string LevelId, string Characteristic, BeatmapDifficulty Difficulty)? _selectedChart;
 
         public Player(EndPoint endPoint, IDedicatedInstance instance,
             byte connectionId, string userId, string userName, string playerSessionId, AccessLevel accessLevel = AccessLevel.Player)
@@ -94,13 +94,49 @@ namespace BeatTogether.DedicatedServer.Kernel
             _AccessLevel = newLevel;
         }
 
+        // The wire reply names only the level. Bind it to the chart we announced.
+        private (string, string?, BeatmapDifficulty) CurrentKey(string levelId) =>
+            _selectedChart is { } chart && chart.LevelId == levelId ? chart : (levelId, null, default);
+
         public EntitlementStatus GetEntitlement(string levelId)
-            => _entitlements.TryGetValue(levelId, out var value) ? value : EntitlementStatus.Unknown;
+        {
+            lock (_entitlements)
+                return _entitlements.GetValueOrDefault(CurrentKey(levelId));
+        }
+
+        public EntitlementStatus GetEntitlement(BeatmapIdentifier chart)
+        {
+            if (!chart.LevelId.StartsWith("custom_level_", StringComparison.Ordinal))
+                return GetEntitlement(chart.LevelId);
+
+            lock (_entitlements)
+                return _entitlements.GetValueOrDefault((chart.LevelId, chart.Characteristic, chart.Difficulty));
+        }
+
+        public bool SelectEntitlementChart(BeatmapIdentifier chart, bool refresh = false)
+        {
+            var key = (chart.LevelId, chart.Characteristic, chart.Difficulty);
+            lock (_entitlements)
+            {
+                if (!refresh && _selectedChart == key) return false;
+                _selectedChart = key;
+                // Keep other charts' rejections so two unavailable picks cannot alternate forever.
+                _entitlements.Remove(key);
+                return true;
+            }
+        }
 
         public void SetEntitlement(string levelId, EntitlementStatus entitlement)
-            => _entitlements[levelId] = entitlement;
+        {
+            lock (_entitlements)
+                _entitlements[CurrentKey(levelId)] = entitlement;
+        }
 
-        public void InvalidateEntitlements() => _entitlements.Clear();
+        public void InvalidateEntitlements()
+        {
+            lock (_entitlements)
+                _entitlements.Clear();
+        }
 
         public bool UpdateEntitlement { get; set; } = false;
 
