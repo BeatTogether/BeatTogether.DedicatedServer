@@ -409,6 +409,21 @@ namespace BeatTogether.DedicatedServer.Kernel.Managers
             }
         }
 
+        // Recommendations can be edited in place after StartLevel was sent.
+        private BeatmapIdentifier SnapshotSelection(BeatmapIdentifier map)
+        {
+            if (SelectedBeatmap != null && SelectedBeatmap.LevelId == map.LevelId
+                && SelectedBeatmap.Characteristic == map.Characteristic && SelectedBeatmap.Difficulty == map.Difficulty)
+                return SelectedBeatmap;
+
+            return new BeatmapIdentifier
+            {
+                LevelId = map.LevelId,
+                Characteristic = map.Characteristic,
+                Difficulty = map.Difficulty
+            };
+        }
+
         private void CancelCountdown()
         {
             switch (CountDownState)
@@ -451,7 +466,13 @@ namespace BeatTogether.DedicatedServer.Kernel.Managers
                         if (_playerRegistry.TryGetPlayer(_configuration.ServerOwnerId, out var p) && p.BeatmapIdentifier != null)
                         {
                             if (PlayerMapCheck(p))
-                                return p.BeatmapIdentifier;
+                            {
+                                var map = SnapshotSelection(p.BeatmapIdentifier);
+                                if ((CountDownState is CountdownState.StartBeatmapCountdown or CountdownState.WaitingForEntitlement)
+                                    && (map != SelectedBeatmap || p.Modifiers.ToFlags() != SelectedModifiers.ToFlags()))
+                                    CancelCountdown();
+                                return map;
+                            }
                         }
                         return null;
                     }
@@ -505,7 +526,8 @@ namespace BeatTogether.DedicatedServer.Kernel.Managers
 			{
                 case SongSelectionMode.ManagerPicks:
                     if(_playerRegistry.TryGetPlayer(_configuration.ServerOwnerId, out var ServerOwner))
-                        return ServerOwner.Modifiers;
+                        return ServerOwner.Modifiers.ToFlags() == SelectedModifiers.ToFlags()
+                            ? SelectedModifiers : ServerOwner.Modifiers.Copy();
                     return EmptyModifiers;
                 case SongSelectionMode.Vote:
                     GameplayModifiers gameplayModifiers = new();
