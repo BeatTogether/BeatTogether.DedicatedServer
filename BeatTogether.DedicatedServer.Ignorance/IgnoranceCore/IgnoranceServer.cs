@@ -95,6 +95,24 @@ namespace BeatTogether.DedicatedServer.Ignorance.IgnoranceCore
                 Debug.Log("Ignorance Server: Dispatched worker thread.");
         }
 
+        private readonly object _outgoingGate = new();
+
+        // Gameplay, lobby and network events can all send at the same time.
+        // The ring has one producer cursor. Keep reservation and publication together.
+        public void QueueOutgoing(IgnoranceOutgoingPacket packet)
+        {
+            lock (_outgoingGate)
+            {
+                // Only the worker can remove items. Never block a sender on a full queue.
+                if (!CeaseOperation && Outgoing.Count < Outgoing.Capacity)
+                {
+                    Outgoing.Enqueue(packet);
+                    return;
+                }
+            }
+            packet.Payload.Dispose();
+        }
+
         public void Stop()
         {
             // v1.4.0b7: Mirror may call this; if the worker thread isn't alive then don't announce it.
@@ -103,7 +121,8 @@ namespace BeatTogether.DedicatedServer.Ignorance.IgnoranceCore
                 if (Verbosity > 0)
                     Debug.Log("Ignorance Server: Server stop acknowledged. Depending on network load, this may take a moment or two...");
 
-                CeaseOperation = true;
+                lock (_outgoingGate)
+                    CeaseOperation = true;
             }
         }
 
@@ -256,7 +275,7 @@ namespace BeatTogether.DedicatedServer.Ignorance.IgnoranceCore
 
                     // Step One:
                     // ---> Sending to peers
-                    while (Outgoing.TryDequeue(out IgnoranceOutgoingPacket outgoingPacket))
+                    while (!CeaseOperation && Outgoing.TryDequeue(out IgnoranceOutgoingPacket outgoingPacket))
                     {
                         // Only create a packet if the server knows the peer.
                         if (serverPeerArray[outgoingPacket.NativePeerId].IsSet)
@@ -381,6 +400,10 @@ namespace BeatTogether.DedicatedServer.Ignorance.IgnoranceCore
 
                 if (Verbosity > 0)
                     Debug.Log("Ignorance: Server instance thread shutdown commencing. Flushing connections.");
+
+                // Stop has excluded new publishers. Release any unsent payloads.
+                while (Outgoing.TryDequeue(out var pending))
+                    pending.Payload.Dispose();
 
                 // Cleanup and flush everything.
                 serverENetHost.Flush();
