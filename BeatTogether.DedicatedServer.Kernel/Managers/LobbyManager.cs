@@ -127,6 +127,7 @@ namespace BeatTogether.DedicatedServer.Kernel.Managers
                     if (_playerRegistry.Players.All(p => (p.GetEntitlement(SelectedBeatmap!.LevelId) is EntitlementStatus.Ok) || p.IsSpectating || !p.WantsToPlayNextLevel || p.IsBackgrounded  || p.ForceLateJoin))
                     {
                         //starts beatmap
+                        _lastPick = null;
                         _gameplayManager.SetBeatmap(SelectedBeatmap!, SelectedModifiers);
                         Task.Run(() => _gameplayManager.StartSong(CancellationToken.None));
                         //stops countdown
@@ -255,6 +256,7 @@ namespace BeatTogether.DedicatedServer.Kernel.Managers
                     {
                         _logger.Debug($"All players have entitlement or are not playing, starting map");
                         //starts beatmap
+                        _lastPick = null;
                         _gameplayManager.SetBeatmap(SelectedBeatmap!, SelectedModifiers);
                         SetCountdown(CountdownState.NotCountingDown);
                         Task.Run(() => _gameplayManager.StartSong(CancellationToken.None));
