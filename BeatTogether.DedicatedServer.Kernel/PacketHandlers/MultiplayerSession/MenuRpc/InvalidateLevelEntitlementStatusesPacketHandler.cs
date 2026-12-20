@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using BeatTogether.Core.Enums;
 using BeatTogether.DedicatedServer.Ignorance.IgnoranceCore;
 using BeatTogether.DedicatedServer.Kernel.Abstractions;
 using BeatTogether.DedicatedServer.Kernel.Managers.Abstractions;
@@ -31,8 +32,11 @@ namespace BeatTogether.DedicatedServer.Kernel.PacketHandlers.MultiplayerSession.
             foreach (var player in _players.Players)
             {
                 if (player.BeatmapIdentifier?.LevelId is not { Length: > 0 } level) continue;
-                levels.Add(level);
-                if (sender.GetEntitlement(level) == EntitlementStatus.NotOwned)
+                // Only the announced custom chart has enough context for a reply.
+                if (!level.StartsWith("custom_level_", System.StringComparison.Ordinal)
+                    || sender.Instance._configuration.GameplayServerConfiguration.SongSelectionMode is not (SongSelectionMode.Vote or SongSelectionMode.RandomPlayerPicks))
+                    levels.Add(level);
+                if (sender.GetEntitlement(player.BeatmapIdentifier) == EntitlementStatus.NotOwned)
                     affected.Add(player);
             }
             if (_lobby.SelectedBeatmap?.LevelId is { Length: > 0 } selected)

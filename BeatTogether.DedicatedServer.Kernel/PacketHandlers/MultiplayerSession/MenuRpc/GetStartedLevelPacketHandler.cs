@@ -54,7 +54,20 @@ namespace BeatTogether.DedicatedServer.Kernel.PacketHandlers.MultiplayerSession.
             {
                 if (_lobbyManager.SelectedBeatmap is { } selected)
                 {
-                    if(sender.GetEntitlement(selected.LevelId) != EntitlementStatus.Ok)
+                    bool request = sender.GetEntitlement(selected.LevelId) != EntitlementStatus.Ok;
+                    if (selected.LevelId.StartsWith("custom_level_", System.StringComparison.Ordinal))
+                    {
+                        // A late arrival needs the chart first. Repeated requests during
+                        // lobby setup must not duplicate a pending check for the same pick.
+                        if (sender.SelectEntitlementChart(selected))
+                        {
+                            _packetDispatcher.SendToPlayer(sender, new SetSelectedBeatmap { Beatmap = selected }, IgnoranceChannelTypes.Reliable);
+                            request = true;
+                        }
+                        else if (sender.GetEntitlement(selected.LevelId) == EntitlementStatus.Unknown)
+                            request = false;
+                    }
+                    if (request)
                         _packetDispatcher.SendToPlayer(sender, new GetIsEntitledToLevelPacket
                         {
                             LevelId = selected.LevelId
