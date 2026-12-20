@@ -274,6 +274,7 @@ namespace BeatTogether.DedicatedServer.Kernel.ENet
             {
                 Channel = (byte)(deliveryMethod == IgnoranceChannelTypes.Reliable ? 0 : 1), // 1 = Unreliable, 0 = reliable
                 NativePeerId = connection.NativePeerId,
+                Pose = PoseFrame.Identify(message, deliveryMethod),
                 Payload = eNetPacket
             });
         }
