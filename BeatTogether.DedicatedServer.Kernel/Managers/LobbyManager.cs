@@ -115,6 +115,7 @@ namespace BeatTogether.DedicatedServer.Kernel.Managers
                     {
                         //starts beatmap
                         _gameplayManager.SetBeatmap(SelectedBeatmap!, SelectedModifiers);
+                        _modifierLeaders.Clear();
                         Task.Run(() => _gameplayManager.StartSong(CancellationToken.None));
                         //stops countdown
                         SetCountdown(CountdownState.NotCountingDown);
@@ -236,6 +237,7 @@ namespace BeatTogether.DedicatedServer.Kernel.Managers
                         _logger.Debug($"All players have entitlement or are not playing, starting map");
                         //starts beatmap
                         _gameplayManager.SetBeatmap(SelectedBeatmap!, SelectedModifiers);
+                        _modifierLeaders.Clear();
                         SetCountdown(CountdownState.NotCountingDown);
                         Task.Run(() => _gameplayManager.StartSong(CancellationToken.None));
                         return;
@@ -263,6 +265,11 @@ namespace BeatTogether.DedicatedServer.Kernel.Managers
 
         private void UpdateBeatmap(BeatmapIdentifier? beatmap, GameplayModifiers modifiers)
         {
+            if (_configuration.GameplayServerConfiguration.SongSelectionMode == SongSelectionMode.Vote
+                && SelectedModifiers != modifiers
+                && CountDownState is CountdownState.StartBeatmapCountdown or CountdownState.WaitingForEntitlement)
+                CancelCountdown();
+
             if (SelectedBeatmap != beatmap)
             {
                 SelectedBeatmap = beatmap;
@@ -499,6 +506,34 @@ namespace BeatTogether.DedicatedServer.Kernel.Managers
 
         string RandomlyPickedPlayer = string.Empty;
 
+        private readonly HashSet<int> _modifierLeaders = new();
+        private int _winningModifiers;
+
+        private GameplayModifiers SelectVotedModifiers()
+        {
+            var votes = _playerRegistry.Players.Select(p => p.Modifiers)
+                .Where(m => m != null).GroupBy(m => m.ToFlags()).ToArray();
+            var winner = new GameplayModifiers();
+            if (votes.Length == 0)
+                _modifierLeaders.Clear();
+            else
+            {
+                var highest = votes.Max(group => group.Count());
+                var leaders = votes.Where(group => group.Count() == highest).Select(group => group.Key).ToArray();
+                if (!_modifierLeaders.SetEquals(leaders))
+                {
+                    _modifierLeaders.Clear();
+                    _modifierLeaders.UnionWith(leaders);
+                    _winningModifiers = leaders[Random.Shared.Next(leaders.Length)];
+                }
+                winner = votes.First(group => group.Key == _winningModifiers).First().Copy();
+            }
+
+            // Apply room policy without changing a player's vote.
+            winner.NoFailOn0Energy |= _configuration.ApplyNoFailModifier;
+            return winner.ToFlags() == SelectedModifiers.ToFlags() ? SelectedModifiers : winner;
+        }
+
         private GameplayModifiers GetSelectedModifiers()
 		{
             switch(_configuration.GameplayServerConfiguration.SongSelectionMode)
@@ -508,30 +543,7 @@ namespace BeatTogether.DedicatedServer.Kernel.Managers
                         return ServerOwner.Modifiers;
                     return EmptyModifiers;
                 case SongSelectionMode.Vote:
-                    GameplayModifiers gameplayModifiers = new();
-                    Dictionary<GameplayModifiers, int> voteDictionary = new();
-                    foreach (IPlayer player in _playerRegistry.Players.Where(p => p.Modifiers != null))
-                    {
-                        if (voteDictionary.ContainsKey(player.Modifiers))
-                            voteDictionary[player.Modifiers]++;
-                        else
-                            voteDictionary.Add(player.Modifiers!, 1);
-                    }
-                    if (!voteDictionary.Any())
-                    {
-                        int Votes = 0;
-                        foreach (var item in voteDictionary)
-                        {
-                            if (item.Value > Votes)
-                            {
-                                gameplayModifiers = item.Key;
-                                Votes = item.Value;
-                            }
-                        }
-                    }
-                    if(_configuration.ApplyNoFailModifier)
-                        gameplayModifiers.NoFailOn0Energy = true;
-                    return gameplayModifiers;
+                    return SelectVotedModifiers();
                 case SongSelectionMode.RandomPlayerPicks:
                     if (RandomlyPickedPlayer == string.Empty)
                     {
@@ -541,7 +553,7 @@ namespace BeatTogether.DedicatedServer.Kernel.Managers
                         };
                         return Modifiers;
                     }
-                    gameplayModifiers = new();
+                    GameplayModifiers gameplayModifiers = new();
                     if (_playerRegistry.TryGetPlayer(RandomlyPickedPlayer, out var Randomplayer))
                         gameplayModifiers = Randomplayer.Modifiers;
                     if (_configuration.ApplyNoFailModifier)
