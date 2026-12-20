@@ -261,19 +261,64 @@ namespace BeatTogether.DedicatedServer.Kernel.Managers
             }
         }
 
+        private (string LevelId, string Characteristic, BeatmapDifficulty Difficulty)? _lastManagerPick;
+
+        private void AnnounceBeatmap(BeatmapIdentifier? beatmap)
+        {
+            if (beatmap == null)
+            {
+                SelectedBeatmap = null;
+                _lastManagerPick = null;
+                _packetDispatcher.SendToNearbyPlayers(new ClearSelectedBeatmap(), IgnoranceChannelTypes.Reliable);
+                return;
+            }
+
+            bool recheck = false;
+            if (_configuration.GameplayServerConfiguration.SongSelectionMode == SongSelectionMode.ManagerPicks)
+            {
+                var pick = (beatmap.LevelId, beatmap.Characteristic, beatmap.Difficulty);
+                // A cancelled countdown clears SelectedBeatmap. Reannounce the same
+                // pick in that case without discarding the answer that cancelled it.
+                if (_lastManagerPick == pick && SelectedBeatmap != null)
+                    return;
+
+                recheck = _lastManagerPick != pick && pick.LevelId.StartsWith("custom_level_", StringComparison.Ordinal);
+                _lastManagerPick = pick;
+                // MpBeatmapPacket can edit the recommendation in place.
+                beatmap = new BeatmapIdentifier
+                {
+                    LevelId = pick.LevelId,
+                    Characteristic = pick.Characteristic,
+                    Difficulty = pick.Difficulty
+                };
+            }
+
+            SelectedBeatmap = beatmap;
+            _packetDispatcher.SendToNearbyPlayers(new SetSelectedBeatmap { Beatmap = beatmap }, IgnoranceChannelTypes.Reliable);
+            // The request contains only the level ID. Announce the chart first.
+            if (recheck)
+                RecheckCustomSong(beatmap.LevelId);
+        }
+
+        private void RecheckCustomSong(string levelId)
+        {
+            var players = _playerRegistry.Players;
+            foreach (var player in players)
+            {
+                player.SetEntitlement(levelId, EntitlementStatus.Unknown);
+                if (player.BeatmapIdentifier?.LevelId == levelId)
+                    player.UpdateEntitlement = true;
+            }
+            _packetDispatcher.SendToPlayers(players, new GetIsEntitledToLevelPacket
+            {
+                LevelId = levelId
+            }, IgnoranceChannelTypes.Reliable);
+        }
+
         private void UpdateBeatmap(BeatmapIdentifier? beatmap, GameplayModifiers modifiers)
         {
             if (SelectedBeatmap != beatmap)
-            {
-                SelectedBeatmap = beatmap;
-                if (SelectedBeatmap != null)
-                    _packetDispatcher.SendToNearbyPlayers(new SetSelectedBeatmap()
-                    {
-                        Beatmap = SelectedBeatmap
-                    }, IgnoranceChannelTypes.Reliable); //TODO send custom mp packet details
-                else
-                    _packetDispatcher.SendToNearbyPlayers(new ClearSelectedBeatmap(), IgnoranceChannelTypes.Reliable);
-            }
+                AnnounceBeatmap(beatmap);
             if (SelectedModifiers != modifiers)
             {
                 SelectedModifiers = modifiers;
