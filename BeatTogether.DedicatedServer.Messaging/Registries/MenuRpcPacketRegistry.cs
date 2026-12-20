@@ -25,6 +25,7 @@ namespace BeatTogether.DedicatedServer.Messaging.Registries
             AddPacket<GetStartedLevelPacket>(MenuRpcPacketType.GetStartedLevel);
             AddPacket<SetIsEntitledToLevelPacket>(MenuRpcPacketType.SetIsEntitledToLevel);
             AddPacket<GetIsEntitledToLevelPacket>(MenuRpcPacketType.GetIsEntitledToLevel);
+            AddPacket<InvalidateLevelEntitlementStatusesPacket>(MenuRpcPacketType.InvalidateLevelEntitlementStatuses);
             AddPacket<GetCountdownEndTimePacket>(MenuRpcPacketType.GetCountdownEndTime);
             AddPacket<SetCountdownEndTimePacket>(MenuRpcPacketType.SetCountdownEndTime);
             AddPacket<GetIsStartButtonEnabledPacket>(MenuRpcPacketType.GetIsStartButtonEnabled);

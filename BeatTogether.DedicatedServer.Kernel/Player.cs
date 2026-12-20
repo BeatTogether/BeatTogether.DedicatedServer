@@ -100,6 +100,8 @@ namespace BeatTogether.DedicatedServer.Kernel
         public void SetEntitlement(string levelId, EntitlementStatus entitlement)
             => _entitlements[levelId] = entitlement;
 
+        public void InvalidateEntitlements() => _entitlements.Clear();
+
         public bool UpdateEntitlement { get; set; } = false;
 
         public string MapHash { get; set; } = string.Empty;
