@@ -484,10 +484,16 @@ namespace BeatTogether.DedicatedServer.Kernel.Managers
                 case SongSelectionMode.RandomPlayerPicks:
                     if (CountDownState == CountdownState.CountingDown || CountDownState == CountdownState.NotCountingDown)
                     {
-                        Random rand = new();
-                        int selectedPlayer = rand.Next(_playerRegistry.GetPlayerCount() - 1);
-                        RandomlyPickedPlayer = _playerRegistry.Players[selectedPlayer].HashedUserId;
-                        return PlayerMapCheck(_playerRegistry.Players[selectedPlayer]) ? _playerRegistry.Players[selectedPlayer].BeatmapIdentifier : null;
+                        var players = _playerRegistry.Players;
+                        if (players.Length == 0)
+                        {
+                            RandomlyPickedPlayer = string.Empty;
+                            return null;
+                        }
+
+                        var selected = players[Random.Shared.Next(players.Length)];
+                        RandomlyPickedPlayer = selected.HashedUserId;
+                        return PlayerMapCheck(selected) ? selected.BeatmapIdentifier : null;
                     }
                     return SelectedBeatmap;
 
