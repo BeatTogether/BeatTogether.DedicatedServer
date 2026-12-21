@@ -31,7 +31,7 @@ namespace BeatTogether.DedicatedServer.Kernel.Managers
         public bool NoPlayersReady => !AnyPlayersReady;//no players want to play right now
         public bool AllPlayersNotWantToPlayNextLevel => _playerRegistry.Players.All(p => !p.WantsToPlayNextLevel);//if all are going to be spectating
         public bool AllPlayersAreInLobby => _playerRegistry.Players.All(p => p.InMenu);
-        public bool CanEveryonePlayBeatmap => SelectedBeatmap != null && !_playerRegistry.Players.Any(p => (p.GetEntitlement(SelectedBeatmap.LevelId) is EntitlementStatus.NotOwned) && !p.IsSpectating && !p.IsBackgrounded && p.WantsToPlayNextLevel);
+        public bool CanEveryonePlayBeatmap => SelectedBeatmap != null && !_playerRegistry.Players.Any(p => MissingEntitlement(p, SelectedBeatmap.LevelId));
         public bool UpdateSpectatingPlayers { get; set; } = false;
         public bool ForceStartSelectedBeatmap { get; set; } = false; //For future server-side things
 
@@ -473,15 +473,38 @@ namespace BeatTogether.DedicatedServer.Kernel.Managers
             SetCountdown(CountdownState.NotCountingDown);
         }
 
-        private bool PlayerMapCheck(IPlayer p)
+        private static bool MissingEntitlement(IPlayer player, string levelId) =>
+            player.WantsToPlayNextLevel && !player.IsSpectating && !player.IsBackgrounded
+            && player.GetEntitlement(levelId) == EntitlementStatus.NotOwned;
+
+        private bool HasBlockedRequirement(IPlayer player, BeatmapDifficulty difficulty)
         {
-            if(p.BeatmapIdentifier == null) return false;
-            //If no map hash then treat as base game map for compat reasons and while waiting for a packet
-            var Passed = string.IsNullOrEmpty(p.MapHash);
-            //If not passed, then we have difficulties, and if we have the diff we are looking for, then we can check it for requirements.
-            if (!Passed && p.BeatmapDifficultiesRequirements.TryGetValue((uint)p.BeatmapIdentifier!.Difficulty, out string[]? Requirements))
-                Passed = !(!_configuration.AllowChroma && Requirements.Contains("Chroma")) || !(!_configuration.AllowMappingExtensions && Requirements.Contains("Mapping Extensions")) || !(!_configuration.AllowNoodleExtensions && Requirements.Contains("Noodle Extensions"));
-            return Passed;
+            if (string.IsNullOrEmpty(player.MapHash)
+                || !player.BeatmapDifficultiesRequirements.TryGetValue((uint)difficulty, out var requirements))
+                return false;
+
+            return (!_configuration.AllowChroma && requirements.Contains("Chroma"))
+                || (!_configuration.AllowMappingExtensions && requirements.Contains("Mapping Extensions"))
+                || (!_configuration.AllowNoodleExtensions && requirements.Contains("Noodle Extensions"));
+        }
+
+        private bool PlayerMapCheck(IPlayer player)
+        {
+            var map = player.BeatmapIdentifier;
+            if (map == null || string.IsNullOrEmpty(map.LevelId)) return false;
+            // Incomplete metadata only invalidates this recommendation.
+            if (!string.IsNullOrEmpty(player.MapHash)
+                && !player.BeatmapDifficultiesRequirements.ContainsKey((uint)map.Difficulty))
+                return false;
+
+            if (_configuration.GameplayServerConfiguration.SongSelectionMode != SongSelectionMode.Vote)
+                return !HasBlockedRequirement(player, map.Difficulty);
+
+            // A second vote without metadata cannot override a known restriction.
+            return !_playerRegistry.Players.Any(p => MissingEntitlement(p, map.LevelId)
+                || (p.BeatmapIdentifier is { } other && other.LevelId == map.LevelId
+                    && other.Characteristic == map.Characteristic && other.Difficulty == map.Difficulty
+                    && HasBlockedRequirement(p, map.Difficulty)));
         }
 
         private BeatmapIdentifier? GetSelectedBeatmap()
