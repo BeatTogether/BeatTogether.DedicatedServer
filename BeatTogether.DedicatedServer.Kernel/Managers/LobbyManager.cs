@@ -154,7 +154,13 @@ namespace BeatTogether.DedicatedServer.Kernel.Managers
             if (!_playerRegistry.TryGetPlayer(_configuration.ServerOwnerId, out var serverOwner) && _configuration.GameplayServerConfiguration.SongSelectionMode == SongSelectionMode.ManagerPicks)
                 return;
             
-            UpdateBeatmap(GetSelectedBeatmap(), GetSelectedModifiers());
+            var beatmap = GetSelectedBeatmap();
+            if (_configuration.GameplayServerConfiguration.SongSelectionMode == SongSelectionMode.Vote
+                && beatmap != SelectedBeatmap
+                && CountDownState is CountdownState.StartBeatmapCountdown or CountdownState.WaitingForEntitlement)
+                CancelCountdown();
+
+            UpdateBeatmap(beatmap, GetSelectedModifiers());
 
             UpdatePlayersMissingEntitlementsMessages();
 
@@ -285,6 +291,42 @@ namespace BeatTogether.DedicatedServer.Kernel.Managers
                 else
                     _packetDispatcher.SendToNearbyPlayers(new ClearSelectedGameplayModifiers(), IgnoranceChannelTypes.Reliable);
             }
+        }
+
+        private sealed record Chart(string LevelId, string Characteristic, BeatmapDifficulty Difficulty);
+        private readonly HashSet<Chart> _chartLeaders = new();
+
+        private BeatmapIdentifier? SelectVotedBeatmap()
+        {
+            // Each recommendation arrives as a separate, mutable packet.
+            var votes = _playerRegistry.Players.Where(PlayerMapCheck)
+                .Select(p => p.BeatmapIdentifier).OfType<BeatmapIdentifier>()
+                .GroupBy(m => new Chart(m.LevelId, m.Characteristic, m.Difficulty)).ToArray();
+            if (votes.Length == 0)
+            {
+                _chartLeaders.Clear();
+                return null;
+            }
+
+            var highest = votes.Max(group => group.Count());
+            var leaders = votes.Where(group => group.Count() == highest).Select(group => group.Key).ToArray();
+            // Keep the draw stable across lobby ticks and repeated packets.
+            if (SelectedBeatmap != null && _chartLeaders.SetEquals(leaders))
+                return SelectedBeatmap;
+
+            _chartLeaders.Clear();
+            _chartLeaders.UnionWith(leaders);
+            var winner = leaders[Random.Shared.Next(leaders.Length)];
+            if (SelectedBeatmap != null && winner.LevelId == SelectedBeatmap.LevelId
+                && winner.Characteristic == SelectedBeatmap.Characteristic && winner.Difficulty == SelectedBeatmap.Difficulty)
+                return SelectedBeatmap;
+
+            return new BeatmapIdentifier
+            {
+                LevelId = winner.LevelId,
+                Characteristic = winner.Characteristic,
+                Difficulty = winner.Difficulty
+            };
         }
 
         private void UpdatePlayersMissingEntitlementsMessages()
@@ -456,31 +498,7 @@ namespace BeatTogether.DedicatedServer.Kernel.Managers
                         return null;
                     }
                 case SongSelectionMode.Vote:
-                    Dictionary<BeatmapIdentifier, int> voteDictionary = new();
-                    foreach (IPlayer player in _playerRegistry.Players.Where(p => PlayerMapCheck(p)))
-                    {
-                        if (voteDictionary.ContainsKey(player.BeatmapIdentifier!))
-                            voteDictionary[player.BeatmapIdentifier!]++;
-                        else
-                            voteDictionary.Add(player.BeatmapIdentifier!, 1);
-                    }
-                    if (!voteDictionary.Any())
-                    {
-                        return null;
-                    }
-                    BeatmapIdentifier? Selected = null;
-                    int Votes = 0;
-                    foreach (var item in voteDictionary)
-                    {
-                        _logger.Verbose($"Checking Votes for map '{item.Key.LevelId}' on characteristic '{item.Key.Characteristic}' and difficulty '{item.Key.Difficulty}' votes: {item.Value}");
-                        if (item.Value > Votes)
-                        {
-                            Selected = item.Key;
-                            Votes = item.Value;
-                        }
-                    }
-                    _logger.Verbose($"Vote: selected map '{Selected.LevelId}' characteristic '{Selected.Characteristic}' difficulty '{Selected.Difficulty}'");
-                    return Selected;
+                    return SelectVotedBeatmap();
                 case SongSelectionMode.RandomPlayerPicks:
                     if (CountDownState == CountdownState.CountingDown || CountDownState == CountdownState.NotCountingDown)
                     {
