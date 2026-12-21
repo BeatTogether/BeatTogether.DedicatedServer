@@ -74,8 +74,9 @@ namespace BeatTogether.DedicatedServer.Instancing
             var instance = scope.ServiceProvider.GetRequiredService<IDedicatedInstance>();
             if (!_instanceRegistry.AddInstance(instance))
             {
+                _portAllocator.ReleasePort(instanceConfig.Port);
+                scope.Dispose();
                 return null;
-
             }
             instance.StopEvent += HandleStopEvent;
 
