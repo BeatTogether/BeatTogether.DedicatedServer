@@ -397,6 +397,7 @@ namespace BeatTogether.DedicatedServer.Kernel.Managers
             {
                 case CountdownState.NotCountingDown:
                     CountdownEndTime = 0;
+                    _randomCandidates.Clear();
                     SelectedBeatmap = null;
                     SelectedModifiers = new();
                     break;
@@ -456,6 +457,21 @@ namespace BeatTogether.DedicatedServer.Kernel.Managers
                     StartTime = CountdownEndTime
                 }, IgnoranceChannelTypes.Reliable);
             }
+        }
+
+        // Recommendations can be edited in place after StartLevel was sent.
+        private BeatmapIdentifier SnapshotSelection(BeatmapIdentifier map)
+        {
+            if (SelectedBeatmap != null && SelectedBeatmap.LevelId == map.LevelId
+                && SelectedBeatmap.Characteristic == map.Characteristic && SelectedBeatmap.Difficulty == map.Difficulty)
+                return SelectedBeatmap;
+
+            return new BeatmapIdentifier
+            {
+                LevelId = map.LevelId,
+                Characteristic = map.Characteristic,
+                Difficulty = map.Difficulty
+            };
         }
 
         private void CancelCountdown()
@@ -530,20 +546,33 @@ namespace BeatTogether.DedicatedServer.Kernel.Managers
                 case SongSelectionMode.Vote:
                     return SelectVotedBeatmap();
                 case SongSelectionMode.RandomPlayerPicks:
-                    if (CountDownState == CountdownState.CountingDown || CountDownState == CountdownState.NotCountingDown)
-                    {
-                        var players = _playerRegistry.Players;
-                        if (players.Length == 0)
-                        {
-                            RandomlyPickedPlayer = string.Empty;
-                            return null;
-                        }
+                    if (CountDownState is CountdownState.StartBeatmapCountdown or CountdownState.WaitingForEntitlement)
+                        return SelectedBeatmap;
 
-                        var selected = players[Random.Shared.Next(players.Length)];
-                        RandomlyPickedPlayer = selected.HashedUserId;
-                        return PlayerMapCheck(selected) ? selected.BeatmapIdentifier : null;
+                    var players = _playerRegistry.Players;
+                    var candidates = players.Where(PlayerMapCheck).Select(p => (p.HashedUserId, Map: p.BeatmapIdentifier))
+                        .Where(c => !string.IsNullOrEmpty(c.Map?.LevelId)).ToArray();
+                    // Keep the missing-song prompt if nobody has a playable alternative.
+                    var playable = candidates.Where(c => !players.Any(p => p.WantsToPlayNextLevel
+                        && !p.IsSpectating && !p.IsBackgrounded
+                        && p.GetEntitlement(c.Map!.LevelId) == EntitlementStatus.NotOwned)).ToArray();
+                    if (playable.Length > 0) candidates = playable;
+                    if (candidates.Length == 0)
+                    {
+                        _randomCandidates.Clear();
+                        RandomlyPickedPlayer = string.Empty;
+                        return null;
                     }
-                    return SelectedBeatmap;
+
+                    var ids = candidates.Select(p => p.HashedUserId).ToArray();
+                    if (!_randomCandidates.SetEquals(ids))
+                    {
+                        _randomCandidates.Clear();
+                        _randomCandidates.UnionWith(ids);
+                        RandomlyPickedPlayer = ids[Random.Shared.Next(ids.Length)];
+                    }
+                    var selected = candidates.First(p => p.HashedUserId == RandomlyPickedPlayer);
+                    return SnapshotSelection(selected.Map!);
 
                 case SongSelectionMode.ServerPicks:
                     return SelectedBeatmap!;
@@ -551,7 +580,8 @@ namespace BeatTogether.DedicatedServer.Kernel.Managers
             return null;
         }
 
-        string RandomlyPickedPlayer = string.Empty;
+        private readonly HashSet<string> _randomCandidates = new();
+        private string RandomlyPickedPlayer = string.Empty;
 
         private readonly HashSet<int> _modifierLeaders = new();
         private int _winningModifiers;
@@ -592,6 +622,8 @@ namespace BeatTogether.DedicatedServer.Kernel.Managers
                 case SongSelectionMode.Vote:
                     return SelectVotedModifiers();
                 case SongSelectionMode.RandomPlayerPicks:
+                    if (CountDownState is CountdownState.StartBeatmapCountdown or CountdownState.WaitingForEntitlement)
+                        return SelectedModifiers;
                     if (RandomlyPickedPlayer == string.Empty)
                     {
                         GameplayModifiers Modifiers = new()
@@ -602,10 +634,10 @@ namespace BeatTogether.DedicatedServer.Kernel.Managers
                     }
                     GameplayModifiers gameplayModifiers = new();
                     if (_playerRegistry.TryGetPlayer(RandomlyPickedPlayer, out var Randomplayer))
-                        gameplayModifiers = Randomplayer.Modifiers;
+                        gameplayModifiers = Randomplayer.Modifiers.Copy();
                     if (_configuration.ApplyNoFailModifier)
                         gameplayModifiers.NoFailOn0Energy = true;
-                    return gameplayModifiers;
+                    return gameplayModifiers.ToFlags() == SelectedModifiers.ToFlags() ? SelectedModifiers : gameplayModifiers;
                 case SongSelectionMode.ServerPicks:
                     return SelectedModifiers;
             };
