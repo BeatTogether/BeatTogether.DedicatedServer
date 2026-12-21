@@ -40,6 +40,12 @@ namespace BeatTogether.DedicatedServer.Kernel.PacketHandlers.MultiplayerSession.
                 $"Handling packet of type '{nameof(GetStartedLevelPacket)}' " +
                 $"(SenderId={sender.ConnectionId})."
             );
+            // Results retain the map and Game state, but the server no longer admits scene loads.
+            if (_instance.State == MultiplayerGameState.Game && _gameplayManager.State == GameplayManagerState.Results)
+            {
+                _packetDispatcher.SendToPlayer(sender, new CancelLevelStartPacket(), IgnoranceChannelTypes.Reliable);
+                return;
+            }
             if (_instance.State == MultiplayerGameState.Game && _gameplayManager.CurrentBeatmap != null && _gameplayManager.State != GameplayManagerState.None)
             {
                 _packetDispatcher.SendToPlayer(sender, new StartLevelPacket
