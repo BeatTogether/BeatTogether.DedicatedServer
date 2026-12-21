@@ -539,7 +539,13 @@ namespace BeatTogether.DedicatedServer.Kernel.Managers
                         if (_playerRegistry.TryGetPlayer(_configuration.ServerOwnerId, out var p) && p.BeatmapIdentifier != null)
                         {
                             if (PlayerMapCheck(p))
-                                return p.BeatmapIdentifier;
+                            {
+                                var map = SnapshotSelection(p.BeatmapIdentifier);
+                                if ((CountDownState is CountdownState.StartBeatmapCountdown or CountdownState.WaitingForEntitlement)
+                                    && (map != SelectedBeatmap || p.Modifiers.ToFlags() != SelectedModifiers.ToFlags()))
+                                    CancelCountdown();
+                                return map;
+                            }
                         }
                         return null;
                     }
@@ -617,7 +623,8 @@ namespace BeatTogether.DedicatedServer.Kernel.Managers
 			{
                 case SongSelectionMode.ManagerPicks:
                     if(_playerRegistry.TryGetPlayer(_configuration.ServerOwnerId, out var ServerOwner))
-                        return ServerOwner.Modifiers;
+                        return ServerOwner.Modifiers.ToFlags() == SelectedModifiers.ToFlags()
+                            ? SelectedModifiers : ServerOwner.Modifiers.Copy();
                     return EmptyModifiers;
                 case SongSelectionMode.Vote:
                     return SelectVotedModifiers();
