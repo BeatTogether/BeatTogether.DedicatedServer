@@ -237,12 +237,8 @@ namespace BeatTogether.DedicatedServer.Kernel
             try
             {
                 connectionRequestData.ReadFrom(ref Data);
-                if (Data.RemainingSize != 0 || connectionRequestData.CompatibilityVersion != GameProtocol.CompatibilityVersion)
-                {
-                    _logger.Warning("Rejecting incompatible connection (CompatibilityVersion='{CompatibilityVersion}').",
-                        connectionRequestData.CompatibilityVersion);
+                if (Data.RemainingSize != 0)
                     return RejectJoin();
-                }
             }
             catch (Exception ex)
             {
@@ -299,7 +295,7 @@ namespace BeatTogether.DedicatedServer.Kernel
                 CompatibilityVersion = connectionRequestData.CompatibilityVersion
             };
             // A rejected session must never become visible to the roster or disconnect handler.
-            if (!_playerRegistry.RemoveExtraPlayerSessionDataAndApply(player) || !_playerRegistry.AddPlayer(player))
+            if (!TryRegisterPlayer(player))
             {
                 ReleaseSortIndex(player.SortIndex);
                 ReleaseConnectionId(player.ConnectionId);
@@ -340,6 +336,22 @@ namespace BeatTogether.DedicatedServer.Kernel
             }
         }
 
+        private bool TryRegisterPlayer(Player player)
+        {
+            if (!_playerRegistry.RemoveExtraPlayerSessionDataAndApply(player))
+                return false;
+
+            if (GameProtocol.GetFormat(player.PlayerClientVersion, player.CompatibilityVersion) is not { } format)
+            {
+                _logger.Warning("Unsupported multiplayer version {GameVersion} (compatibility {CompatibilityVersion}).",
+                    player.PlayerClientVersion, player.CompatibilityVersion);
+                return false;
+            }
+
+            player.WireFormat = format;
+            return _playerRegistry.AddPlayer(player);
+        }
+
         public override void OnReceive(EndPoint remoteEndPoint, ref SpanBuffer reader, IgnoranceChannelTypes method)
         {
             ConnectedMessageSource.OnReceive(remoteEndPoint, ref reader, method);
@@ -367,7 +379,7 @@ namespace BeatTogether.DedicatedServer.Kernel
                     UserId = player.HashedUserId,
                     UserName = player.UserName,
                     IsConnectionOwner = false,
-                    CompatibilityVersion = player.CompatibilityVersion
+                    CompatibilityVersion = GameProtocol.CompatibilityVersion
                 },
                 new PlayerSortOrderPacket
                 {
@@ -444,7 +456,7 @@ namespace BeatTogether.DedicatedServer.Kernel
                         UserId = p.HashedUserId,
                         UserName = p.UserName,
                         IsConnectionOwner = false,
-                        CompatibilityVersion = p.CompatibilityVersion
+                        CompatibilityVersion = GameProtocol.CompatibilityVersion
                     });
                     MakeBigPacketToSendToPlayer.Add(new PlayerSortOrderPacket
                     {

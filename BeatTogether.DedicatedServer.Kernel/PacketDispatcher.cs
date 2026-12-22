@@ -1,6 +1,7 @@
 ﻿using BeatTogether.DedicatedServer.Kernel.Abstractions;
 using BeatTogether.Extensions;
 using BeatTogether.DedicatedServer.Ignorance.IgnoranceCore;
+using BeatTogether.DedicatedServer.Messaging;
 using BeatTogether.DedicatedServer.Messaging.Abstractions;
 using BeatTogether.DedicatedServer.Messaging.Util;
 using Serilog;
@@ -32,7 +33,9 @@ namespace BeatTogether.DedicatedServer.Kernel
         private void SendInternal(IPlayer player, ref SpanBuffer writer, IgnoranceChannelTypes deliveryMethod)
         {
             _logger.Verbose($"Sending packet (SenderId={ServerId}) to player {player.ConnectionId} with UserId {player.HashedUserId}");
-            _serverInstance.Send(player, writer.Data, deliveryMethod);
+            var data = PacketTranslator.Translate(writer.Data, WireFormat.V1_47, player.WireFormat, player.CompatibilityVersion);
+            if (!data.IsEmpty)
+                _serverInstance.Send(player, data, deliveryMethod);
         }
 
         #region Sends

@@ -15,7 +15,7 @@ namespace BeatTogether.Extensions
 
         public static bool TryReadRoutingHeader(this ref SpanBuffer reader, [MaybeNullWhen(false)] out (byte SenderId, byte ReceiverId, PacketOption packetOptions) routingHeader)
         {
-            if (reader.RemainingSize < 2)
+            if (reader.RemainingSize < 3)
             {
                 routingHeader = default;
                 return false;

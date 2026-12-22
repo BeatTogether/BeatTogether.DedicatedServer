@@ -14,7 +14,7 @@ namespace BeatTogether.DedicatedServer.Messaging.Extensions
 
         public static bool TryReadRoutingHeader(this ref SpanBufferReader reader, [MaybeNullWhen(false)] out (byte SenderId, byte ReceiverId, byte PacketOption) routingHeader)
         {
-            if (reader.RemainingSize < 2)
+            if (reader.RemainingSize < 3)
             {
                 routingHeader = default;
                 return false;

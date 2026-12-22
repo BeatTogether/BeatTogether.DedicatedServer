@@ -64,6 +64,9 @@ namespace BeatTogether.DedicatedServer.Messaging.Models
         public static List<MultiplayerAvatarData> ReadFromAvatarsData(ref SpanBuffer reader)
         {
             int @int = reader.ReadInt32();
+            // Each avatar has at least a type hash and a byte-array length.
+            if (@int < 0 || @int > reader.RemainingSize / (sizeof(uint) + sizeof(ushort)))
+                throw new ArgumentOutOfRangeException(nameof(AvatarsData));
             List<MultiplayerAvatarData> list = new List<MultiplayerAvatarData>(@int);
             for (int i = 0; i < @int; i++)
             {
