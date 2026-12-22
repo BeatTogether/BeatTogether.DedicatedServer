@@ -21,6 +21,7 @@ namespace BeatTogether.DedicatedServer.Kernel.ENet
     public class ENetServer : IDisposable
     {
         private readonly int Port;
+        private readonly IPAddress _bindAddress;
         private readonly IgnoranceServer _ignorance;
         private readonly ILogger _logger;
         private CancellationTokenSource _runtimeCts;
@@ -29,12 +30,15 @@ namespace BeatTogether.DedicatedServer.Kernel.ENet
         
         private byte[]? _receiveBuffer;
 
-        public IPEndPoint EndPoint => new(IPAddress.Any, Port);
+        public IPEndPoint EndPoint => new(_bindAddress, Port);
         public bool IsAlive => _ignorance.IsAlive;
 
-        public ENetServer(int port)
+        public ENetServer(int port) : this(port, IPAddress.Any) { }
+
+        protected ENetServer(int port, IPAddress bindAddress)
         {
             Port = port;
+            _bindAddress = bindAddress;
 
             _ignorance = new IgnoranceServer();
             _logger = Log.ForContext<ENetServer>();
@@ -58,8 +62,8 @@ namespace BeatTogether.DedicatedServer.Kernel.ENet
             _logger.Information("Starting companion ENet socket (Endpoint={Endpoint})", EndPoint);
 
             _ignorance.BindPort = Port;
-            _ignorance.BindAddress = IPAddress.Any.ToString();
-            _ignorance.BindAllInterfaces = true;
+            _ignorance.BindAddress = _bindAddress.ToString();
+            _ignorance.BindAllInterfaces = _bindAddress.Equals(IPAddress.Any);
             _ignorance.Start();
             
             _workerThread.Start();

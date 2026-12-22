@@ -47,6 +47,9 @@ namespace BeatTogether.DedicatedServer.Instancing
 
             var instanceConfig = scope.ServiceProvider.GetRequiredService<InstanceConfiguration>();
             instanceConfig.Port = (int)Port!;
+            // Public hosts may advertise a NAT address that is not a local interface.
+            if (IPAddress.TryParse(_config.HostEndpoint, out var host) && IPAddress.IsLoopback(host))
+                instanceConfig.BindAddress = host;
             instanceConfig.Secret = serverInstance.Secret;
             instanceConfig.Code = serverInstance.Code;
             instanceConfig.ServerId = serverInstance.InstanceId;

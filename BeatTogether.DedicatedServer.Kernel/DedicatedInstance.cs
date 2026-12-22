@@ -66,7 +66,7 @@ namespace BeatTogether.DedicatedServer.Kernel
             InstanceConfiguration configuration,
             IPlayerRegistry playerRegistry,
             IServiceProvider serviceProvider)
-            : base (configuration.Port)
+            : base(configuration.Port, configuration.BindAddress)
         {
             _configuration = configuration;
             _playerRegistry = playerRegistry;
