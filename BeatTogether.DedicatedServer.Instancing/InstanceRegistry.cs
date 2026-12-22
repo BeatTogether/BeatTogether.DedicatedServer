@@ -3,7 +3,6 @@ using BeatTogether.DedicatedServer.Instancing.Abstractions;
 using System.Collections.Concurrent;
 using System.Diagnostics.CodeAnalysis;
 using BeatTogether.Core.Enums;
-using System.Linq;
 using BeatTogether.Core.Models;
 
 namespace BeatTogether.DedicatedServer.Instancing
@@ -27,30 +26,33 @@ namespace BeatTogether.DedicatedServer.Instancing
         public bool TryGetAvailablePublicServer(InvitePolicy invitePolicy, GameplayServerMode serverMode, SongSelectionMode songMode, GameplayServerControlSettings serverControlSettings, BeatmapDifficultyMask difficultyMask, GameplayModifiersMask modifiersMask, string songPackMasks, VersionRange versionRange, [MaybeNullWhen(false)] out IDedicatedInstance instance)
         {
             instance = null;
-            var AvaliableServers = _instances.Values.Where(s =>
-                s._configuration.GameplayServerConfiguration.InvitePolicy == invitePolicy &&
-                s._configuration.GameplayServerConfiguration.GameplayServerMode == serverMode &&
-                s._configuration.GameplayServerConfiguration.SongSelectionMode == songMode &&
-                s._configuration.GameplayServerConfiguration.GameplayServerControlSettings == serverControlSettings &&
-                s._configuration.BeatmapDifficultyMask == difficultyMask &&
-                s._configuration.GameplayModifiersMask == modifiersMask &&
-                s._configuration.SongPacksMask == songPackMasks &&
-                s._configuration.SupportedVersionRange == versionRange
-                );
-            if (!AvaliableServers.Any())
-                return false;
-            var server = AvaliableServers.First();
-            foreach (var publicServer in AvaliableServers)
+            int bestCount = -1;
+            foreach (var candidate in _instances.Values)
             {
-                if ((publicServer.GetPlayerRegistry().GetPlayerCount() < publicServer._configuration.GameplayServerConfiguration.MaxPlayerCount && publicServer.GetPlayerRegistry().GetPlayerCount() > server.GetPlayerRegistry().GetPlayerCount()))
-                {
-                    server = publicServer;
-                }
+                var config = candidate._configuration;
+                var game = config.GameplayServerConfiguration;
+                var range = config.SupportedVersionRange;
+                if (game.DiscoveryPolicy != DiscoveryPolicy.Public ||
+                    game.InvitePolicy != invitePolicy ||
+                    game.GameplayServerMode != serverMode ||
+                    game.SongSelectionMode != songMode ||
+                    game.GameplayServerControlSettings != serverControlSettings ||
+                    config.BeatmapDifficultyMask != difficultyMask ||
+                    config.GameplayModifiersMask != modifiersMask ||
+                    config.SongPacksMask != songPackMasks ||
+                    range == null || versionRange == null ||
+                    range.MinVersion != versionRange.MinVersion || range.MaxVersion != versionRange.MaxVersion)
+                    continue;
+
+                // A full room cannot become the baseline for ranking available rooms.
+                var count = candidate.GetPlayerRegistry().GetPlayerCount();
+                if (count >= game.MaxPlayerCount || count <= bestCount)
+                    continue;
+
+                instance = candidate;
+                bestCount = count;
             }
-            if (server.GetPlayerRegistry().GetPlayerCount() >= server._configuration.GameplayServerConfiguration.MaxPlayerCount)
-                return false;
-            instance = server;
-            return true;
+            return instance != null;
         }
 
         public bool TryGetInstance(string secret, [MaybeNullWhen(false)] out IDedicatedInstance instance) =>

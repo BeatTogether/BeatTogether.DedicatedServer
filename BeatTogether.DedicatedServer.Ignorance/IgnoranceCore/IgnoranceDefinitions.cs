@@ -45,6 +45,7 @@ namespace BeatTogether.DedicatedServer.Ignorance.IgnoranceCore
 
     public struct IgnoranceOutgoingPacket
     {
+        public PoseStamp Pose;
         public byte Channel;
         public uint NativePeerId;
         public Packet Payload;

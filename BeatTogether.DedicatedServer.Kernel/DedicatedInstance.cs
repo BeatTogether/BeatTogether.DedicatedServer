@@ -66,7 +66,7 @@ namespace BeatTogether.DedicatedServer.Kernel
             InstanceConfiguration configuration,
             IPlayerRegistry playerRegistry,
             IServiceProvider serviceProvider)
-            : base (configuration.Port)
+            : base(configuration.Port, configuration.BindAddress)
         {
             _configuration = configuration;
             _playerRegistry = playerRegistry;
@@ -232,8 +232,6 @@ namespace BeatTogether.DedicatedServer.Kernel
 
         public override IPlayer? TryAcceptConnection(IPEndPoint endPoint, ref SpanBuffer Data)
         {
-            bool PlayerNoJoin = false;
-
             ConnectionRequestData connectionRequestData = new();
             try
             {
@@ -245,8 +243,7 @@ namespace BeatTogether.DedicatedServer.Kernel
                     "Failed to deserialize connection request data" +
                     $"(RemoteEndPoint='{endPoint}')."
                 );
-                PlayerNoJoin = true;
-                goto EndOfTryAccept;
+                return RejectJoin();
             }
 
             _logger.Information(
@@ -267,20 +264,17 @@ namespace BeatTogether.DedicatedServer.Kernel
                     $"UserName='{connectionRequestData.UserName}', " +
                     $"IsConnectionOwner={connectionRequestData.IsConnectionOwner})."
                 );
-                PlayerNoJoin = true;
-                goto EndOfTryAccept;
+                return RejectJoin();
             }
             if (_playerRegistry.GetPlayerCount() >= _configuration.GameplayServerConfiguration.MaxPlayerCount)
             {
                 _logger.Warning("Master server sent a player to a full server");
-                PlayerNoJoin = true;
-                goto EndOfTryAccept;
+                return RejectJoin();
             }
             if (connectionRequestData.UserName == "IGGAMES" || connectionRequestData.UserName == "IGGGAMES")
             {
                 _logger.Information("an IGG player just tried joining after passing master auth");
-                PlayerNoJoin = true;
-                goto EndOfTryAccept;
+                return RejectJoin();
             }
             int sortIndex = GetNextSortIndex();
             byte connectionId = GetNextConnectionId();
@@ -296,12 +290,12 @@ namespace BeatTogether.DedicatedServer.Kernel
             {
                 SortIndex = sortIndex
             };
-            if (!_playerRegistry.AddPlayer(player))
+            // A rejected session must never become visible to the roster or disconnect handler.
+            if (!_playerRegistry.RemoveExtraPlayerSessionDataAndApply(player) || !_playerRegistry.AddPlayer(player))
             {
                 ReleaseSortIndex(player.SortIndex);
                 ReleaseConnectionId(player.ConnectionId);
-                PlayerNoJoin = true;
-                goto EndOfTryAccept;
+                return RejectJoin(discardPendingSession: false);
             }
 
             if (_configuration.ServerName == string.Empty)
@@ -324,24 +318,18 @@ namespace BeatTogether.DedicatedServer.Kernel
             if (_waitForPlayerCts != null)
                 _waitForPlayerCts.Cancel();
 
-            //UserID, UserName, and session
-            if (!GetPlayerRegistry().RemoveExtraPlayerSessionDataAndApply(player))
-            {
-                goto EndOfTryAccept;
-            }
-
-
             return player;
 
-            EndOfTryAccept:
-            if (PlayerNoJoin)
+            IPlayer? RejectJoin(bool discardPendingSession = true)
             {
-                GetPlayerRegistry().RemoveExtraPlayerSessionData(connectionRequestData.PlayerSessionId);
-                string[] Players = _playerRegistry.Players.Select(p => p.HashedUserId).ToArray();
-                PlayerDisconnectBeforeJoining?.Invoke(_configuration.Secret, endPoint, Players);
+                // Applying the session already consumes its pending entry.
+                if (discardPendingSession && !string.IsNullOrEmpty(connectionRequestData.PlayerSessionId))
+                    _playerRegistry.RemoveExtraPlayerSessionData(connectionRequestData.PlayerSessionId);
+
+                PlayerDisconnectBeforeJoining?.Invoke(_configuration.Secret, endPoint,
+                    _playerRegistry.Players.Select(p => p.HashedUserId).ToArray());
                 return null;
             }
-            return null;
         }
 
         public override void OnReceive(EndPoint remoteEndPoint, ref SpanBuffer reader, IgnoranceChannelTypes method)
