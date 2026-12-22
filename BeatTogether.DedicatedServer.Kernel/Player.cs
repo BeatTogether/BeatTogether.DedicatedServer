@@ -138,6 +138,8 @@ namespace BeatTogether.DedicatedServer.Kernel
                 _entitlements.Clear();
         }
 
+        public void InvalidateEntitlements() => _entitlements.Clear();
+
         public bool UpdateEntitlement { get; set; } = false;
 
         public string MapHash { get; set; } = string.Empty;

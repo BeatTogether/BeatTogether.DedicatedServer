@@ -128,6 +128,7 @@ namespace BeatTogether.DedicatedServer.Kernel.Managers
                     {
                         //starts beatmap
                         _gameplayManager.SetBeatmap(SelectedBeatmap!, SelectedModifiers);
+                        _modifierLeaders.Clear();
                         Task.Run(() => _gameplayManager.StartSong(CancellationToken.None));
                         //stops countdown
                         SetCountdown(CountdownState.NotCountingDown);
@@ -256,6 +257,7 @@ namespace BeatTogether.DedicatedServer.Kernel.Managers
                         _logger.Debug($"All players have entitlement or are not playing, starting map");
                         //starts beatmap
                         _gameplayManager.SetBeatmap(SelectedBeatmap!, SelectedModifiers);
+                        _modifierLeaders.Clear();
                         SetCountdown(CountdownState.NotCountingDown);
                         Task.Run(() => _gameplayManager.StartSong(CancellationToken.None));
                         return;
@@ -596,7 +598,13 @@ namespace BeatTogether.DedicatedServer.Kernel.Managers
                         if (_playerRegistry.TryGetPlayer(_configuration.ServerOwnerId, out var p) && p.BeatmapIdentifier != null)
                         {
                             if (PlayerMapCheck(p))
-                                return p.BeatmapIdentifier;
+                            {
+                                var map = SnapshotSelection(p.BeatmapIdentifier);
+                                if ((CountDownState is CountdownState.StartBeatmapCountdown or CountdownState.WaitingForEntitlement)
+                                    && (map != SelectedBeatmap || p.Modifiers.ToFlags() != SelectedModifiers.ToFlags()))
+                                    CancelCountdown();
+                                return map;
+                            }
                         }
                         return null;
                     }
@@ -641,39 +649,45 @@ namespace BeatTogether.DedicatedServer.Kernel.Managers
         private readonly HashSet<string> _randomCandidates = new();
         private string RandomlyPickedPlayer = string.Empty;
 
+        private readonly HashSet<int> _modifierLeaders = new();
+        private int _winningModifiers;
+
+        private GameplayModifiers SelectVotedModifiers()
+        {
+            var votes = _playerRegistry.Players.Select(p => p.Modifiers)
+                .Where(m => m != null).GroupBy(m => m.ToFlags()).ToArray();
+            var winner = new GameplayModifiers();
+            if (votes.Length == 0)
+                _modifierLeaders.Clear();
+            else
+            {
+                var highest = votes.Max(group => group.Count());
+                var leaders = votes.Where(group => group.Count() == highest).Select(group => group.Key).ToArray();
+                if (!_modifierLeaders.SetEquals(leaders))
+                {
+                    _modifierLeaders.Clear();
+                    _modifierLeaders.UnionWith(leaders);
+                    _winningModifiers = leaders[Random.Shared.Next(leaders.Length)];
+                }
+                winner = votes.First(group => group.Key == _winningModifiers).First().Copy();
+            }
+
+            // Apply room policy without changing a player's vote.
+            winner.NoFailOn0Energy |= _configuration.ApplyNoFailModifier;
+            return winner.ToFlags() == SelectedModifiers.ToFlags() ? SelectedModifiers : winner;
+        }
+
         private GameplayModifiers GetSelectedModifiers()
 		{
             switch(_configuration.GameplayServerConfiguration.SongSelectionMode)
 			{
                 case SongSelectionMode.ManagerPicks:
                     if(_playerRegistry.TryGetPlayer(_configuration.ServerOwnerId, out var ServerOwner))
-                        return ServerOwner.Modifiers;
+                        return ServerOwner.Modifiers.ToFlags() == SelectedModifiers.ToFlags()
+                            ? SelectedModifiers : ServerOwner.Modifiers.Copy();
                     return EmptyModifiers;
                 case SongSelectionMode.Vote:
-                    GameplayModifiers gameplayModifiers = new();
-                    Dictionary<GameplayModifiers, int> voteDictionary = new();
-                    foreach (IPlayer player in _playerRegistry.Players.Where(p => p.Modifiers != null))
-                    {
-                        if (voteDictionary.ContainsKey(player.Modifiers))
-                            voteDictionary[player.Modifiers]++;
-                        else
-                            voteDictionary.Add(player.Modifiers!, 1);
-                    }
-                    if (!voteDictionary.Any())
-                    {
-                        int Votes = 0;
-                        foreach (var item in voteDictionary)
-                        {
-                            if (item.Value > Votes)
-                            {
-                                gameplayModifiers = item.Key;
-                                Votes = item.Value;
-                            }
-                        }
-                    }
-                    if(_configuration.ApplyNoFailModifier)
-                        gameplayModifiers.NoFailOn0Energy = true;
-                    return gameplayModifiers;
+                    return SelectVotedModifiers();
                 case SongSelectionMode.RandomPlayerPicks:
                     if (CountDownState is CountdownState.StartBeatmapCountdown or CountdownState.WaitingForEntitlement)
                         return SelectedModifiers;
@@ -685,7 +699,7 @@ namespace BeatTogether.DedicatedServer.Kernel.Managers
                         };
                         return Modifiers;
                     }
-                    gameplayModifiers = new();
+                    GameplayModifiers gameplayModifiers = new();
                     if (_playerRegistry.TryGetPlayer(RandomlyPickedPlayer, out var Randomplayer))
                         gameplayModifiers = Randomplayer.Modifiers.Copy();
                     if (_configuration.ApplyNoFailModifier)
