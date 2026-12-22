@@ -186,6 +186,7 @@ namespace BeatTogether.DedicatedServer.Ignorance.IgnoranceCore
             // Set the port too.
             serverAddress.Port = (ushort)setupInfo.Port;
             serverPeerArray = new Peer[setupInfo.Peers];
+            var poseCadence = new PoseCadence?[setupInfo.Peers];
 
             using (serverENetHost = new Host())
             {
@@ -204,6 +205,8 @@ namespace BeatTogether.DedicatedServer.Ignorance.IgnoranceCore
                     Library.Deinitialize();
                     return;
                 }
+
+                var poseBatch = new PoseSendBatch(serverPeerArray.Length, serverENetHost.Flush);
 
                 // Loop until we're told to cease operations.
                 while (!CeaseOperation)
@@ -280,7 +283,13 @@ namespace BeatTogether.DedicatedServer.Ignorance.IgnoranceCore
                         // Only create a packet if the server knows the peer.
                         if (serverPeerArray[outgoingPacket.NativePeerId].IsSet)
                         {
-                            int ret = serverPeerArray[outgoingPacket.NativePeerId].Send(outgoingPacket.Channel, ref outgoingPacket.Payload);
+                            var peer = serverPeerArray[outgoingPacket.NativePeerId];
+                            bool protectedPose = false;
+                            int ret = outgoingPacket.Pose.Sender == 0
+                                ? peer.Send(outgoingPacket.Channel, ref outgoingPacket.Payload)
+                                : (poseCadence[outgoingPacket.NativePeerId] ??= new PoseCadence())
+                                    .Send(ref outgoingPacket, peer, poseBatch, out protectedPose);
+                            poseBatch.Record(outgoingPacket.NativePeerId, outgoingPacket.Channel, ret, protectedPose);
 
                             // ENet only takes ownership on a successful enqueue.
                             if (ret < 0)
@@ -302,6 +311,7 @@ namespace BeatTogether.DedicatedServer.Ignorance.IgnoranceCore
 
                     // Step 2
                     // <--- Receiving from peers
+                    poseBatch.Reset();
                     bool pollComplete = false;
 
                     while (!pollComplete)
@@ -346,6 +356,7 @@ namespace BeatTogether.DedicatedServer.Ignorance.IgnoranceCore
 
                                 // Assign a reference to the Peer.
                                 serverPeerArray[incomingPeer.ID] = incomingPeer;
+                                poseCadence[incomingPeer.ID] = null;
                                 break;
 
                             // Disconnect/Timeout. Mirror doesn't care if it's either, so we lump them together.
