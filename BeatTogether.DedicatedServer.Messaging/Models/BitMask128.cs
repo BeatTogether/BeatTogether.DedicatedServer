@@ -37,7 +37,9 @@ namespace BeatTogether.DedicatedServer.Messaging.Models
 			ulong hash = MurmurHash2(value);
 			for(int i = 0; i < hashCount; i++)
             {
-				SetBits((int)(hash % (ulong)((long)BitCount)), 1UL);
+				var updated = SetBits((int)(hash % (ulong)((long)BitCount)), 1UL);
+				Top = updated.Top;
+				Bottom = updated.Bottom;
 				hash >>= hashBits;
 			}
         }
