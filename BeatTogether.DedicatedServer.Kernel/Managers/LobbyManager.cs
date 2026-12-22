@@ -69,13 +69,26 @@ namespace BeatTogether.DedicatedServer.Kernel.Managers
             _packetDispatcher = packetDispatcher;
             _gameplayManager = gameplayManager;
 
+            _instance.PlayerDisconnectedEvent += HandlePlayerDisconnected;
             _instance.StopEvent += Stop;
             Task.Run(() => UpdateLoop(_stopCts.Token));
         }
 
         public void Dispose()
         {
+            _instance.PlayerDisconnectedEvent -= HandlePlayerDisconnected;
             _instance.StopEvent -= Stop;
+        }
+
+        private void HandlePlayerDisconnected(IPlayer departed)
+        {
+            if (!departed.WantsToPlayNextLevel || departed.IsSpectating || departed.IsBackgrounded)
+                return;
+
+            // Rebuild only the missing-player lists that contained this player.
+            foreach (var player in _playerRegistry.Players)
+                if (player.BeatmapIdentifier is { } map && departed.GetEntitlement(map.LevelId) == EntitlementStatus.NotOwned)
+                    player.UpdateEntitlement = true;
         }
 
         private void Stop(IDedicatedInstance inst)
