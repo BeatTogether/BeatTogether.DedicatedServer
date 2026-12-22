@@ -31,7 +31,7 @@ namespace BeatTogether.DedicatedServer.Kernel.Managers
         public bool NoPlayersReady => !AnyPlayersReady;//no players want to play right now
         public bool AllPlayersNotWantToPlayNextLevel => _playerRegistry.Players.All(p => !p.WantsToPlayNextLevel);//if all are going to be spectating
         public bool AllPlayersAreInLobby => _playerRegistry.Players.All(p => p.InMenu);
-        public bool CanEveryonePlayBeatmap => SelectedBeatmap != null && !_playerRegistry.Players.Any(p => MissingEntitlement(p, SelectedBeatmap.LevelId));
+        public bool CanEveryonePlayBeatmap => SelectedBeatmap != null && !_playerRegistry.Players.Any(p => MissingEntitlement(p, SelectedBeatmap));
         public bool UpdateSpectatingPlayers { get; set; } = false;
         public bool ForceStartSelectedBeatmap { get; set; } = false; //For future server-side things
 
@@ -87,7 +87,7 @@ namespace BeatTogether.DedicatedServer.Kernel.Managers
 
             // Rebuild only the missing-player lists that contained this player.
             foreach (var player in _playerRegistry.Players)
-                if (player.BeatmapIdentifier is { } map && departed.GetEntitlement(map.LevelId) == EntitlementStatus.NotOwned)
+                if (player.BeatmapIdentifier is { } map && MissingEntitlement(departed, map))
                     player.UpdateEntitlement = true;
         }
 
@@ -195,10 +195,11 @@ namespace BeatTogether.DedicatedServer.Kernel.Managers
                     CountingDown(serverOwner!.IsReady, !serverOwner.IsReady || AllPlayersNotWantToPlayNextLevel || !CanEveryonePlayBeatmap);
                     break;
                 case SongSelectionMode.Vote:
-                    CountingDown(AnyPlayersReady, NoPlayersReady || AllPlayersNotWantToPlayNextLevel || !CanEveryonePlayBeatmap);
-                    break;
                 case SongSelectionMode.RandomPlayerPicks:
-                    CountingDown(AnyPlayersReady, NoPlayersReady || AllPlayersNotWantToPlayNextLevel || !CanEveryonePlayBeatmap);
+                    bool pending = SelectedBeatmap is { } pick && pick.LevelId.StartsWith("custom_level_", StringComparison.Ordinal)
+                        && _playerRegistry.Players.Any(p => p.WantsToPlayNextLevel && !p.IsSpectating && !p.IsBackgrounded
+                            && p.GetEntitlement(pick.LevelId) == EntitlementStatus.Unknown);
+                    CountingDown(AnyPlayersReady, pending || NoPlayersReady || AllPlayersNotWantToPlayNextLevel || !CanEveryonePlayBeatmap);
                     break;
                 case SongSelectionMode.ServerPicks:
                     CountingDown(true, false);
@@ -282,57 +283,45 @@ namespace BeatTogether.DedicatedServer.Kernel.Managers
             }
         }
 
-        private (string LevelId, string Characteristic, BeatmapDifficulty Difficulty)? _lastManagerPick;
+        private (string LevelId, string Characteristic, BeatmapDifficulty Difficulty)? _lastPick;
 
         private void AnnounceBeatmap(BeatmapIdentifier? beatmap)
         {
             if (beatmap == null)
             {
                 SelectedBeatmap = null;
-                _lastManagerPick = null;
+                _lastPick = null;
                 _packetDispatcher.SendToNearbyPlayers(new ClearSelectedBeatmap(), IgnoranceChannelTypes.Reliable);
                 return;
             }
 
-            bool recheck = false;
-            if (_configuration.GameplayServerConfiguration.SongSelectionMode == SongSelectionMode.ManagerPicks)
-            {
-                var pick = (beatmap.LevelId, beatmap.Characteristic, beatmap.Difficulty);
-                // A cancelled countdown clears SelectedBeatmap. Reannounce the same
-                // pick in that case without discarding the answer that cancelled it.
-                if (_lastManagerPick == pick && SelectedBeatmap != null)
-                    return;
+            var pick = (beatmap.LevelId, beatmap.Characteristic, beatmap.Difficulty);
+            if (_lastPick == pick && SelectedBeatmap != null)
+                return;
 
-                recheck = _lastManagerPick != pick && pick.LevelId.StartsWith("custom_level_", StringComparison.Ordinal);
-                _lastManagerPick = pick;
-                // MpBeatmapPacket can edit the recommendation in place.
-                beatmap = new BeatmapIdentifier
-                {
-                    LevelId = pick.LevelId,
-                    Characteristic = pick.Characteristic,
-                    Difficulty = pick.Difficulty
-                };
-            }
-
-            SelectedBeatmap = beatmap;
-            _packetDispatcher.SendToNearbyPlayers(new SetSelectedBeatmap { Beatmap = beatmap }, IgnoranceChannelTypes.Reliable);
-            // The request contains only the level ID. Announce the chart first.
-            if (recheck)
-                RecheckCustomSong(beatmap.LevelId);
-        }
-
-        private void RecheckCustomSong(string levelId)
-        {
+            // A cancelled countdown clears SelectedBeatmap. Reannounce the same
+            // pick without discarding the answer that cancelled it.
+            bool recheck = _lastPick != pick && pick.LevelId.StartsWith("custom_level_", StringComparison.Ordinal);
+            _lastPick = pick;
+            SelectedBeatmap = SnapshotSelection(beatmap);
             var players = _playerRegistry.Players;
-            foreach (var player in players)
+            if (recheck)
             {
-                player.SetEntitlement(levelId, EntitlementStatus.Unknown);
-                if (player.BeatmapIdentifier?.LevelId == levelId)
-                    player.UpdateEntitlement = true;
+                foreach (var player in players)
+                {
+                    player.SelectEntitlementChart(SelectedBeatmap, refresh: true);
+                    if (player.BeatmapIdentifier?.LevelId == pick.LevelId)
+                        player.UpdateEntitlement = true;
+                }
             }
+
+            _packetDispatcher.SendToNearbyPlayers(new SetSelectedBeatmap { Beatmap = SelectedBeatmap }, IgnoranceChannelTypes.Reliable);
+            if (!recheck) return;
+
+            // The request contains only the level ID. Announce the chart first.
             _packetDispatcher.SendToPlayers(players, new GetIsEntitledToLevelPacket
             {
-                LevelId = levelId
+                LevelId = pick.LevelId
             }, IgnoranceChannelTypes.Reliable);
         }
 
@@ -406,7 +395,7 @@ namespace BeatTogether.DedicatedServer.Kernel.Managers
                         _packetDispatcher.SendToPlayer(player, new SetPlayersMissingEntitlementsToLevelPacket
                         {
                             PlayersWithoutEntitlements = _playerRegistry.Players
-                                .Where(p => (p.GetEntitlement(player.BeatmapIdentifier.LevelId) is EntitlementStatus.NotOwned) && !p.IsSpectating && p.WantsToPlayNextLevel && !p.IsBackgrounded)
+                                .Where(p => MissingEntitlement(p, player.BeatmapIdentifier))
                                 .Select(p => p.HashedUserId).ToArray()
                         }, IgnoranceChannelTypes.Reliable);
                         //_logger.Debug("Sent missing entitlement packet");
@@ -570,9 +559,10 @@ namespace BeatTogether.DedicatedServer.Kernel.Managers
             SetCountdown(CountdownState.NotCountingDown);
         }
 
-        private static bool MissingEntitlement(IPlayer player, string levelId) =>
+        private static bool MissingEntitlement(IPlayer player, BeatmapIdentifier map) =>
             player.WantsToPlayNextLevel && !player.IsSpectating && !player.IsBackgrounded
-            && player.GetEntitlement(levelId) == EntitlementStatus.NotOwned;
+            && (map.LevelId.StartsWith("custom_level_", StringComparison.Ordinal)
+                ? player.GetEntitlement(map) : player.GetEntitlement(map.LevelId)) == EntitlementStatus.NotOwned;
 
         private bool HasBlockedRequirement(IPlayer player, BeatmapDifficulty difficulty)
         {
@@ -598,7 +588,7 @@ namespace BeatTogether.DedicatedServer.Kernel.Managers
                 return !HasBlockedRequirement(player, map.Difficulty);
 
             // A second vote without metadata cannot override a known restriction.
-            return !_playerRegistry.Players.Any(p => MissingEntitlement(p, map.LevelId)
+            return !_playerRegistry.Players.Any(p => MissingEntitlement(p, map)
                 || (p.BeatmapIdentifier is { } other && other.LevelId == map.LevelId
                     && other.Characteristic == map.Characteristic && other.Difficulty == map.Difficulty
                     && HasBlockedRequirement(p, map.Difficulty)));
@@ -633,9 +623,7 @@ namespace BeatTogether.DedicatedServer.Kernel.Managers
                     var candidates = players.Where(PlayerMapCheck).Select(p => (p.HashedUserId, Map: p.BeatmapIdentifier))
                         .Where(c => !string.IsNullOrEmpty(c.Map?.LevelId)).ToArray();
                     // Keep the missing-song prompt if nobody has a playable alternative.
-                    var playable = candidates.Where(c => !players.Any(p => p.WantsToPlayNextLevel
-                        && !p.IsSpectating && !p.IsBackgrounded
-                        && p.GetEntitlement(c.Map!.LevelId) == EntitlementStatus.NotOwned)).ToArray();
+                    var playable = candidates.Where(c => !players.Any(p => MissingEntitlement(p, c.Map!))).ToArray();
                     if (playable.Length > 0) candidates = playable;
                     if (candidates.Length == 0)
                     {
@@ -649,7 +637,10 @@ namespace BeatTogether.DedicatedServer.Kernel.Managers
                     {
                         _randomCandidates.Clear();
                         _randomCandidates.UnionWith(ids);
-                        RandomlyPickedPlayer = ids[Random.Shared.Next(ids.Length)];
+                        // If every chart was rejected, keep the current prompt. Drawing
+                        // another rejected chart would trigger a new lookup on each switch.
+                        if (playable.Length > 0 || !_randomCandidates.Contains(RandomlyPickedPlayer))
+                            RandomlyPickedPlayer = ids[Random.Shared.Next(ids.Length)];
                     }
                     var selected = candidates.First(p => p.HashedUserId == RandomlyPickedPlayer);
                     return SnapshotSelection(selected.Map!);

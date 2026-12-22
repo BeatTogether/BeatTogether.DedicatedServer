@@ -28,6 +28,10 @@ namespace BeatTogether.DedicatedServer.Kernel.PacketHandlers.MultiplayerSession.
                 $"Handling packet of type '{nameof(SetIsEntitledToLevelPacket)}' " +
                 $"(SenderId={sender.ConnectionId}, LevelId={packet.LevelId}, Entitlement={packet.Entitlement})."
             );
+            // A player may have joined after the lobby announced the chart.
+            if (_lobbyManager.SelectedBeatmap is { } selected && selected.LevelId == packet.LevelId
+                && selected.LevelId.StartsWith("custom_level_", System.StringComparison.Ordinal))
+                sender.SelectEntitlementChart(selected);
             sender.SetEntitlement(packet.LevelId, packet.Entitlement);
             foreach (IPlayer player in _playerRegistry.Players)
             {
