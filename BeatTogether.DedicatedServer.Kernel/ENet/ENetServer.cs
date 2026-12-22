@@ -274,7 +274,7 @@ namespace BeatTogether.DedicatedServer.Kernel.ENet
             var eNetPacket = default(Packet);
             eNetPacket.Create(message.ToArray(), (PacketFlags)deliveryMethod);
 
-            _ignorance.Outgoing.Enqueue(new IgnoranceOutgoingPacket()
+            _ignorance.QueueOutgoing(new IgnoranceOutgoingPacket()
             {
                 Channel = (byte)(deliveryMethod == IgnoranceChannelTypes.Reliable ? 0 : 1), // 1 = Unreliable, 0 = reliable
                 NativePeerId = connection.NativePeerId,
