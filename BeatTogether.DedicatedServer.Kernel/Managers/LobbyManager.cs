@@ -327,6 +327,11 @@ namespace BeatTogether.DedicatedServer.Kernel.Managers
 
         private void UpdateBeatmap(BeatmapIdentifier? beatmap, GameplayModifiers modifiers)
         {
+            if (_configuration.GameplayServerConfiguration.SongSelectionMode == SongSelectionMode.Vote
+                && SelectedModifiers != modifiers
+                && CountDownState is CountdownState.StartBeatmapCountdown or CountdownState.WaitingForEntitlement)
+                CancelCountdown();
+
             if (SelectedBeatmap != beatmap)
                 AnnounceBeatmap(beatmap);
             if (SelectedModifiers != modifiers)
