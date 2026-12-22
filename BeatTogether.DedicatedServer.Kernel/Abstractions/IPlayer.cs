@@ -15,6 +15,8 @@ namespace BeatTogether.DedicatedServer.Kernel.Abstractions
         byte RemoteConnectionId { get; }
         //string UserId { get; }
         string UserName { get; }
+        string CompatibilityVersion { get; set; }
+        MultiplayerActiveHand ActiveHand { get; set; }
         //string PlayerSessionId { get; }
 
         byte[]? Random { get; set; }
