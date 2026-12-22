@@ -80,8 +80,8 @@ namespace BeatTogether.DedicatedServer.Ignorance.IgnoranceCore
             };
 
             // Drain queues.
-            if (Incoming != null) while (Incoming.TryDequeue(out _)) ;
-            if (Outgoing != null) while (Outgoing.TryDequeue(out _)) ;
+            while (Incoming.TryDequeue(out var incoming)) incoming.Payload.Dispose();
+            while (Outgoing.TryDequeue(out var outgoing)) outgoing.Payload.Dispose();
             if (Commands != null) while (Commands.TryDequeue(out _)) ;
             if (ConnectionEvents != null) while (ConnectionEvents.TryDequeue(out _)) ;
             if (DisconnectionEvents != null) while (DisconnectionEvents.TryDequeue(out _)) ;
@@ -263,11 +263,17 @@ namespace BeatTogether.DedicatedServer.Ignorance.IgnoranceCore
                         {
                             int ret = serverPeerArray[outgoingPacket.NativePeerId].Send(outgoingPacket.Channel, ref outgoingPacket.Payload);
 
-                            if (ret < 0 && setupInfo.Verbosity > 0)
-                                Debug.LogWarning($"Ignorance: Server instance ENet error {ret} while sending packet to Peer {outgoingPacket.NativePeerId}.");
+                            // ENet only takes ownership on a successful enqueue.
+                            if (ret < 0)
+                            {
+                                outgoingPacket.Payload.Dispose();
+                                if (setupInfo.Verbosity > 0)
+                                    Debug.LogWarning($"Ignorance: Server instance ENet error {ret} while sending packet to Peer {outgoingPacket.NativePeerId}.");
+                            }
                         }
                         else
                         {
+                            outgoingPacket.Payload.Dispose();
                             // A peer might have disconnected, this is OK - just log the packet if set to paranoid.
                             if (setupInfo.Verbosity > 1)
                                 Debug.LogWarning("Ignorance: Server instance can't send packet, a native peer object is not set. This may be normal if the Peer has disconnected before this send cycle.");
