@@ -28,6 +28,7 @@ namespace BeatTogether.DedicatedServer.Kernel.PacketHandlers.MultiplayerSession.
                 $"(SenderId={sender.ConnectionId})."
             );
             sender.BeatmapIdentifier = null;
+            sender.UpdateEntitlement = true;
             sender.MapHash = string.Empty;
             sender.BeatmapDifficultiesRequirements.Clear();
             _packetDispatcher.SendToPlayer(sender, new SetIsStartButtonEnabledPacket
