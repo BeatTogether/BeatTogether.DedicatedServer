@@ -5,6 +5,7 @@ using BeatTogether.Core.Enums;
 using BeatTogether.DedicatedServer.Kernel.Abstractions;
 using BeatTogether.DedicatedServer.Kernel.Enums;
 using BeatTogether.DedicatedServer.Kernel.Types;
+using BeatTogether.DedicatedServer.Messaging;
 using BeatTogether.DedicatedServer.Messaging.Enums;
 using BeatTogether.DedicatedServer.Messaging.Models;
 
@@ -18,7 +19,8 @@ namespace BeatTogether.DedicatedServer.Kernel
         public byte RemoteConnectionId => 0;
         public string HashedUserId { get; set; }
         public string UserName { get; }
-        public string CompatibilityVersion { get; set; } = string.Empty;
+        public string? CompatibilityVersion { get; set; }
+        public WireFormat WireFormat { get; internal set; }
         public MultiplayerActiveHand ActiveHand { get; set; }
         public string PlayerSessionId { get; set; }
 

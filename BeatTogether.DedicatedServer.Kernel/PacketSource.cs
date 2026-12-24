@@ -7,6 +7,7 @@ using BeatTogether.DedicatedServer.Messaging.Packets.MultiplayerSession;
 using BeatTogether.DedicatedServer.Messaging.Packets.MultiplayerSession.GameplayRpc;
 using BeatTogether.DedicatedServer.Messaging.Registries;
 using BeatTogether.Extensions;
+using BeatTogether.DedicatedServer.Messaging;
 using BeatTogether.DedicatedServer.Messaging.Abstractions;
 using BeatTogether.DedicatedServer.Messaging.Util;
 using Krypton.Buffers;
@@ -43,15 +44,6 @@ namespace BeatTogether.DedicatedServer.Kernel
 
         public void OnReceive(EndPoint remoteEndPoint, ref SpanBuffer reader, IgnoranceChannelTypes method)
         {
-            if (!reader.TryReadRoutingHeader(out var routingHeader))
-            {
-                _logger.Warning(
-                    "Failed to read routing header " +
-                    $"(RemoteEndPoint='{remoteEndPoint}')."
-                );
-                return;
-            }
-
             if (!_playerRegistry.TryGetPlayer(remoteEndPoint, out var sender))
             {
                 _logger.Warning(
@@ -60,8 +52,15 @@ namespace BeatTogether.DedicatedServer.Kernel
                 );
                 return;
             }
-            SpanBuffer HandleRead = new(reader.RemainingData.ToArray());
+            var data = PacketTranslator.Translate(reader.ReadBytes(reader.RemainingSize),
+                sender.WireFormat, WireFormat.V1_47, GameProtocol.CompatibilityVersion);
+            var payload = new SpanBuffer(data);
+            if (!payload.TryReadRoutingHeader(out var routingHeader))
+                return;
 
+            var HandleRead = payload;
+            if ((routingHeader.packetOptions & PacketOption.Encrypted) != 0)
+                goto RoutePacket;
 
             while (HandleRead.RemainingSize > 0)
             {
@@ -173,7 +172,7 @@ namespace BeatTogether.DedicatedServer.Kernel
             RoutePacket:
             //Is this packet meant to be routed?
             if (routingHeader.ReceiverId != 0)
-                RoutePacket(sender, routingHeader, ref reader, method);
+                RoutePacket(sender, routingHeader, ref payload, method);
         }
         
         internal static bool TryAcceptPoseSnapshot(IPlayer sender, IgnoranceChannelTypes method, long nowTicks, long intervalMs)
