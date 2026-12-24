@@ -12,6 +12,7 @@ namespace BeatTogether.DedicatedServer.Messaging.Models
         public string UserName { get; set; } = null!;
         public bool IsConnectionOwner { get; set; }
         public string PlayerSessionId { get; set; } = null!;
+        public string CompatibilityVersion { get; set; } = string.Empty;
 
         public void ReadFrom(ref SpanBuffer reader)
         {
@@ -20,6 +21,7 @@ namespace BeatTogether.DedicatedServer.Messaging.Models
             UserName = reader.ReadString();
             IsConnectionOwner = reader.ReadBool();
             PlayerSessionId = reader.ReadString();
+            CompatibilityVersion = reader.ReadString();
         }
 
         public void WriteTo(ref SpanBuffer writer)
@@ -29,6 +31,7 @@ namespace BeatTogether.DedicatedServer.Messaging.Models
             writer.WriteString(UserName);
             writer.WriteBool(IsConnectionOwner);
             writer.WriteString(PlayerSessionId);
+            writer.WriteString(CompatibilityVersion);
         }
     }
 }
