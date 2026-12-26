@@ -8,6 +8,7 @@ using BeatTogether.DedicatedServer.Kernel.Abstractions;
 using BeatTogether.DedicatedServer.Kernel.Configuration;
 using BeatTogether.DedicatedServer.Kernel.ENet;
 using BeatTogether.DedicatedServer.Kernel.Extensions;
+using BeatTogether.DedicatedServer.Messaging;
 using BeatTogether.DedicatedServer.Messaging.Enums;
 using BeatTogether.DedicatedServer.Messaging.Models;
 using BeatTogether.DedicatedServer.Messaging.Packets;
@@ -236,6 +237,8 @@ namespace BeatTogether.DedicatedServer.Kernel
             try
             {
                 connectionRequestData.ReadFrom(ref Data);
+                if (Data.RemainingSize != 0)
+                    return RejectJoin();
             }
             catch (Exception ex)
             {
@@ -288,10 +291,11 @@ namespace BeatTogether.DedicatedServer.Kernel
                 connectionRequestData.PlayerSessionId
             )
             {
-                SortIndex = sortIndex
+                SortIndex = sortIndex,
+                CompatibilityVersion = connectionRequestData.CompatibilityVersion
             };
             // A rejected session must never become visible to the roster or disconnect handler.
-            if (!_playerRegistry.RemoveExtraPlayerSessionDataAndApply(player) || !_playerRegistry.AddPlayer(player))
+            if (!TryRegisterPlayer(player))
             {
                 ReleaseSortIndex(player.SortIndex);
                 ReleaseConnectionId(player.ConnectionId);
@@ -332,6 +336,22 @@ namespace BeatTogether.DedicatedServer.Kernel
             }
         }
 
+        private bool TryRegisterPlayer(Player player)
+        {
+            if (!_playerRegistry.RemoveExtraPlayerSessionDataAndApply(player))
+                return false;
+
+            if (GameProtocol.GetFormat(player.PlayerClientVersion, player.CompatibilityVersion) is not { } format)
+            {
+                _logger.Warning("Unsupported multiplayer version {GameVersion} (compatibility {CompatibilityVersion}).",
+                    player.PlayerClientVersion, player.CompatibilityVersion);
+                return false;
+            }
+
+            player.WireFormat = format;
+            return _playerRegistry.AddPlayer(player);
+        }
+
         public override void OnReceive(EndPoint remoteEndPoint, ref SpanBuffer reader, IgnoranceChannelTypes method)
         {
             ConnectedMessageSource.OnReceive(remoteEndPoint, ref reader, method);
@@ -358,7 +378,8 @@ namespace BeatTogether.DedicatedServer.Kernel
                     RemoteConnectionId = player.ConnectionId,
                     UserId = player.HashedUserId,
                     UserName = player.UserName,
-                    IsConnectionOwner = false
+                    IsConnectionOwner = false,
+                    CompatibilityVersion = GameProtocol.CompatibilityVersion
                 },
                 new PlayerSortOrderPacket
                 {
@@ -398,7 +419,8 @@ namespace BeatTogether.DedicatedServer.Kernel
                         RemoteConnectionId = 0,
                         UserId = _configuration.ServerId,
                         UserName = _configuration.ServerName,
-                        IsConnectionOwner = true
+                        IsConnectionOwner = true,
+                        CompatibilityVersion = GameProtocol.CompatibilityVersion
                     },
                 new PlayerStatePacket
                     {
@@ -433,7 +455,8 @@ namespace BeatTogether.DedicatedServer.Kernel
                         RemoteConnectionId = p.ConnectionId,
                         UserId = p.HashedUserId,
                         UserName = p.UserName,
-                        IsConnectionOwner = false
+                        IsConnectionOwner = false,
+                        CompatibilityVersion = GameProtocol.CompatibilityVersion
                     });
                     MakeBigPacketToSendToPlayer.Add(new PlayerSortOrderPacket
                     {
@@ -459,7 +482,7 @@ namespace BeatTogether.DedicatedServer.Kernel
                 {
                     // Send player to player data to new player
                     ((PlayerIdentityPacket)SendToPlayerFromPlayers[0]).PlayerState = p.State;
-                    ((PlayerIdentityPacket)SendToPlayerFromPlayers[0]).PlayerAvatar = p.Avatar;
+                    ((PlayerIdentityPacket)SendToPlayerFromPlayers[0]).GameSpecificData = new BeatSaberPlayerIdentityPacketData(p.Avatar, p.ActiveHand);
                     ((PlayerIdentityPacket)SendToPlayerFromPlayers[0]).Random = new ByteArray { Data = p.Random };
                     ((PlayerIdentityPacket)SendToPlayerFromPlayers[0]).PublicEncryptionKey = new ByteArray { Data = p.PublicEncryptionKey };
                     ((MpPlayerData)SendToPlayerFromPlayers[1]).PlatformID = p.PlatformUserId;
